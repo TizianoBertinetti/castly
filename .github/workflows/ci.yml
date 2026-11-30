@@ -39,6 +39,8 @@ jobs:
       - name: Reporte de lint
         if: failure()
         uses: actions/upload-artifact@v4
+        # Si se llena la cuota de artefactos de la cuenta, la CI sigue en verde: lo que importa son los tests y el build
+        continue-on-error: true
         with:
           name: lint-report
           path: app/build/reports/lint-results-*.html
@@ -50,6 +52,8 @@ jobs:
 
       - name: Subir APK
         uses: actions/upload-artifact@v4
+        # Si se llena la cuota de artefactos de la cuenta, la CI sigue en verde: lo que importa son los tests y el build
+        continue-on-error: true
         with:
           name: castly-debug-apk
           path: app/build/outputs/apk/debug/*.apk
@@ -72,6 +76,8 @@ jobs:
       - name: Reporte de tests
         if: always()
         uses: actions/upload-artifact@v4
+        # Si se llena la cuota de artefactos de la cuenta, la CI sigue en verde: lo que importa son los tests y el build
+        continue-on-error: true
         with:
           name: test-report
           path: app/build/reports/tests/
