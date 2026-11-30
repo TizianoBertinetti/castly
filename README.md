@@ -137,6 +137,14 @@ Proyecto en desarrollo activo: Olas 1–4 de correcciones y la renovación de la
 
 ---
 
+## Historial
+
+Este repositorio arranca en noviembre de 2026. Castly se desarrolla desde octubre de 2026 en un repositorio privado
+(más de 100 commits y 17 pull requests) que además incluye funciones de uso personal; acá se publica la app sin ellas,
+y por eso los primeros commits son grandes.
+
+---
+
 ## Licencia
 
 [MIT](LICENSE) © Tiziano Bertinetti · Detalle de componentes de terceros en [NOTICE](NOTICE).
