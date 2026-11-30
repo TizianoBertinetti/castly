@@ -6,9 +6,9 @@
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
 ![License](https://img.shields.io/badge/licencia-MIT-blue)
 
-**Un navegador para Android que detecta los videos de la web y los manda a tu Smart TV por DLNA/UPnP.**
+**Un navegador para Android que detecta los videos de la web y los manda a tu Smart TV por DLNA/UPnP o Chromecast.**
 
-Abrís una página (o compartís un enlace desde otra app), le das play al video y Castly lo envía al televisor sin necesitar aplicaciones instaladas en la tele ni Chromecast. El celular actúa como servidor local: descarga el video, lo remuxea en tiempo real a un formato que los televisores DLNA entienden y lo sirve por Wi-Fi mientras controlás la reproducción desde la app, la notificación o las teclas físicas de volumen.
+Abrís una página (o compartís un enlace desde otra app), le das play al video y Castly lo envía al televisor sin instalar nada en la tele: alcanza con que entienda DLNA (casi todos los Smart TV) o tenga Chromecast. También espeja la pantalla del celular y manda videos guardados en el teléfono. Para DLNA, el celular actúa como servidor local: descarga el video, lo remuxea en tiempo real a un formato que los televisores DLNA entienden y lo sirve por Wi-Fi mientras controlás la reproducción desde la app, la notificación o las teclas físicas de volumen.
 
 **Firma del release:** con un `keystore.properties` en la raíz (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; ignorado en Git) `assembleRelease` sale firmado. Sin ese archivo, el release compila sin firmar; para desarrollo usá `assembleDebug` (lleva el sufijo `.debug`).
 
