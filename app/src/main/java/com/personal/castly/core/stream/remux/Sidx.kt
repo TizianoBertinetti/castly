@@ -14,10 +14,13 @@ object Sidx {
         val box = Box.children(data, 0, data.size).firstOrNull { it.type == "sidx" }
             ?: throw UnsupportedMediaException("el índice del video no tiene sidx")
         var p = box.body
-        val version = data[p].toInt()
+        if (p + 12 > box.end) throw UnsupportedMediaException("el índice sidx está truncado")
+        val version = data[p].toInt() and 0xFF
         p += 4 + 4 // version/flags + reference_ID
         val timescale = u32(data, p).toDouble().takeIf { it > 0 } ?: 1.0
         p += 4
+        val tailHeader = (if (version == 0) 8 else 16) + 4
+        if (p + tailHeader > box.end) throw UnsupportedMediaException("el índice sidx está truncado")
         val firstOffset: Long
         if (version == 0) {
             p += 4
@@ -29,13 +32,13 @@ object Sidx {
         p += 2 // reserved
         val count = ((data[p].toInt() and 0xFF) shl 8) or (data[p + 1].toInt() and 0xFF)
         p += 2
-        var start = fileOffset + (box.end - box.start) + firstOffset
+        var start = fileOffset + box.end + firstOffset
         val refs = ArrayList<Reference>(count)
         repeat(count) {
             if (p + 12 > box.end) return refs
             val size = u32(data, p) and 0x7FFFFFFFL
             val duration = u32(data, p + 4)
-            refs += Reference(start until start + size, duration / timescale)
+            if (size > 0L) refs += Reference(start until start + size, duration / timescale)
             start += size
             p += 12
         }

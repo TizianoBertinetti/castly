@@ -14,6 +14,7 @@ import androidx.webkit.WebViewFeature
 import com.personal.castly.core.adblocker.AdBlockEngine
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.core.stream.PageRelay
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.ByteArrayInputStream
 import java.util.Base64
 
@@ -59,6 +60,10 @@ class VideoSnifferClient(
     /** true si video_sniffer.js ya corre como document-start script en todos los frames. */
     private var snifferRunsAtDocumentStart = false
 
+    /** Host normalizado de la página actual del frame principal, para respetar pausa por sitio. */
+    @Volatile
+    private var currentPageHost: String? = null
+
     /** URLs que la página usa en un <audio> (música de fondo): aunque terminen en .mp4 no son video. */
     private val audioSources: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -80,6 +85,19 @@ class VideoSnifferClient(
 
         /** Caché global en memoria para scripts JS */
         private val scriptCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+        /** Instancia activa atendiendo pedidos de Service Workers mientras el navegador esté montado. */
+        @Volatile
+        private var activeServiceWorkerOwner: VideoSnifferClient? = null
+
+        private val delegatingServiceWorkerClient = object : ServiceWorkerClientCompat() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                activeServiceWorkerOwner?.intercept(request, RequestLog.Source.WORKER)
+        }
+
+        private val noopServiceWorkerClient = object : ServiceWorkerClientCompat() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? = null
+        }
 
         /**
          * Un archivo de subtítulos suelto (.vtt/.srt). No los pedazos de un HLS de subtítulos
@@ -118,21 +136,77 @@ class VideoSnifferClient(
          * raro haría que el celular pida eso con las cookies del navegador y se lo pase a la TV.
          */
         internal fun isPublicMediaUrl(url: String): Boolean {
-            val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
-            if (uri.scheme?.lowercase() !in setOf("http", "https", "ws", "wss")) return false
-            val host = uri.host?.lowercase()?.trim('[', ']') ?: return false
-            if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".lan")) return false
-            val v4 = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(host)
-            if (v4 != null) {
-                val (a, b) = v4.destructured.let { it.component1().toInt() to it.component2().toInt() }
-                return !(a == 10 || a == 127 || a == 0 || (a == 169 && b == 254) || (a == 172 && b in 16..31) ||
-                    (a == 192 && b == 168) || (a == 100 && b in 64..127) || a >= 224)
+            val trimmed = url.trim()
+            val scheme = trimmed.substringBefore("://", "").lowercase()
+            if (scheme !in setOf("http", "https", "ws", "wss")) return false
+            val rawAuthority = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+            val rawHostPart = rawAuthority.substringAfterLast('@')
+            if (rawHostPart.startsWith('[')) {
+                val closing = rawHostPart.indexOf(']')
+                if (closing < 0 || '%' in rawHostPart.substring(0, closing)) return false
+            } else {
+                val rawHost = rawHostPart.substringBefore(':').lowercase().trimEnd('.')
+                if (rawHost.isEmpty()) return false
+                val numericLabel = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
+                val rawLabels = rawHost.split('.')
+                if (rawLabels.all { numericLabel.matches(it) }) {
+                    if (rawLabels.size != 4) return false // decimal/hex/shorthand (2130706433, 0x7f000001, 127.1)
+                    for (label in rawLabels) {
+                        if (label != "0" && label.startsWith('0')) return false // rechaza octal (0177.0.0.1)
+                    }
+                }
             }
-            if (':' in host) {  // IPv6 literal
-                return !(host == "::1" || host == "::" || host.startsWith("fe80") || host.startsWith("fc") ||
-                    host.startsWith("fd") || host.startsWith("::ffff:"))
+            val normalizedUrl = when (scheme) {
+                "ws" -> "http://" + trimmed.substring(5)
+                "wss" -> "https://" + trimmed.substring(6)
+                else -> trimmed
+            }
+            val httpUrl = normalizedUrl.toHttpUrlOrNull() ?: return false
+            val host = httpUrl.host.lowercase().trim('[', ']').trimEnd('.')
+            if (host.isEmpty()) return false
+            if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+                host.endsWith(".lan") || host.endsWith(".internal") || host.endsWith(".home.arpa")
+            ) return false
+            if (':' in host) {
+                if ('%' in host) return false
+                // Literales IPv6 se validan sin DNS vía InetAddress.getByName
+                val addr = runCatching { java.net.InetAddress.getByName("[$host]") }.getOrNull() ?: return false
+                if (addr is java.net.Inet4Address) return false
+                if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                    addr.isSiteLocalAddress || addr.isMulticastAddress
+                ) return false
+                val bytes = addr.address
+                if (bytes.size == 16) {
+                    if ((bytes[0].toInt() and 0xFE) == 0xFC) return false // ULA fc00::/7
+                    val prefixZero = (0..9).all { bytes[it] == 0.toByte() }
+                    if (prefixZero && bytes[10] == 0.toByte() && bytes[11] == 0.toByte()) return false
+                    val isNat64 = bytes[0] == 0x00.toByte() && bytes[1] == 0x64.toByte() &&
+                        bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
+                        (4..11).all { bytes[it] == 0.toByte() }
+                    if (isNat64 && isPrivateOrSpecialV4(bytes.copyOfRange(12, 16))) return false
+                }
+                return true
+            }
+            val labels = host.split('.')
+            val numericLabel = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
+            if (labels.all { numericLabel.matches(it) }) {
+                if (labels.size != 4) return false
+                val octets = ByteArray(4)
+                for (i in 0 until 4) {
+                    val value = labels[i].toIntOrNull() ?: return false
+                    if (value !in 0..255) return false
+                    octets[i] = value.toByte()
+                }
+                return !isPrivateOrSpecialV4(octets)
             }
             return true
+        }
+
+        private fun isPrivateOrSpecialV4(bytes: ByteArray): Boolean {
+            val a = bytes[0].toInt() and 0xFF
+            val b = bytes[1].toInt() and 0xFF
+            return a == 0 || a == 10 || a == 127 || (a == 100 && b in 64..127) ||
+                (a == 169 && b == 254) || (a == 172 && b in 16..31) || (a == 192 && b == 168) || a >= 224
         }
 
         /** Ruta de la URL en minúsculas, sin esquema, dominio, parámetros ni fragmento. */
@@ -162,6 +236,14 @@ class VideoSnifferClient(
             onVideoDetected(VideoUrl(url = url, type = StreamType.HLS, sourceFrame = sourceFrame))
         }
 
+        @JavascriptInterface
+        fun onDashDetected(url: String, sourceFrame: String?) {
+            if (!isPublicMediaUrl(url)) return  // S-2: ningún frame puede mandar a la TV algo de la red local
+            Log.d(TAG, "JS Bridge detectó DASH (.mpd) por contenido: $url (frame: $sourceFrame)")
+            RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, detected = true, note = "DASH por contenido"))
+            onVideoDetected(VideoUrl(url = url, type = StreamType.DASH, sourceFrame = sourceFrame))
+        }
+
         /**
          * src de un <video>: es video aunque la URL no lo diga (p.ej. /p.php?v=… que redirige a un
          * MP4). Sin extensión se asume MP4; al castear se revisa el contenido por si es un HLS.
@@ -184,7 +266,7 @@ class VideoSnifferClient(
             onSubtitleDetected(SubtitleTrack(url, language?.ifBlank { null }, label?.ifBlank { null }))
         }
 
-        /** src de un <audio> (p.ej. la música de fondo de AngulismoTV, un .mp4): nunca es el video. */
+        /** src de un <audio> (p.ej. música de fondo de un sitio, un .mp4): nunca es el video. */
         @JavascriptInterface
         fun onAudioSource(url: String, sourceFrame: String?) {
             Log.d(TAG, "JS Bridge detectó src de <audio>: $url (frame: $sourceFrame)")
@@ -195,8 +277,8 @@ class VideoSnifferClient(
         }
 
         /**
-         * WebSocket que trae MPEG-TS (players JSMpeg, como el de sportplus.watch): no hay URL de
-         * video, el celular abre el socket y le pasa los bytes al TV.
+         * WebSocket que trae MPEG-TS (players JSMpeg): no hay URL de video, el celular abre el
+         * socket y le pasa los bytes al TV.
          */
         @JavascriptInterface
         fun onWebSocketStream(url: String, sourceFrame: String?) {
@@ -234,17 +316,17 @@ class VideoSnifferClient(
      * solo llega al frame principal y, en onPageStarted, a menudo al documento anterior).
      */
     fun installDocumentStartScripts(view: WebView) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            val script = loadAssetScript(view, SNIFFER_SCRIPT)
+            if (script.isEmpty()) return
+            try {
+                WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
+                snifferRunsAtDocumentStart = true
+            } catch (e: Exception) {
+                Log.e(TAG, "No se pudo registrar el sniffer document-start: ${e.message}")
+            }
+        } else {
             Log.w(TAG, "DOCUMENT_START_SCRIPT no soportado: sniffer solo en el frame principal")
-            return
-        }
-        val script = loadAssetScript(view, SNIFFER_SCRIPT)
-        if (script.isEmpty()) return
-        try {
-            WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
-            snifferRunsAtDocumentStart = true
-        } catch (e: Exception) {
-            Log.e(TAG, "No se pudo registrar el sniffer document-start: ${e.message}")
         }
     }
 
@@ -263,20 +345,33 @@ class VideoSnifferClient(
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) ||
             !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
         ) return
-        ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(object : ServiceWorkerClientCompat() {
-            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
-                intercept(request, RequestLog.Source.WORKER)
-        })
+        activeServiceWorkerOwner = this
+        ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(delegatingServiceWorkerClient)
+    }
+
+    /** Libera la referencia global del Service Worker al desmontar el WebView. */
+    fun uninstallServiceWorkerClient() {
+        if (activeServiceWorkerOwner !== this) return
+        activeServiceWorkerOwner = null
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)
+        ) return
+        runCatching {
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(noopServiceWorkerClient)
+        }
     }
 
     /** AdBlock y detección pasiva de video, comunes a la página, sus iframes y los service workers. */
     private fun intercept(request: WebResourceRequest, source: RequestLog.Source): WebResourceResponse? {
         val url = request.url.toString()
         val host = request.url.host?.lowercase() ?: ""
+        if (source == RequestLog.Source.PAGE) {
+            currentPageHost = AppSettings.normalizeSiteHost(url)
+        }
 
         // ── Capa 1: AdBlock ────────────────────────────────────────────────
-        // Nunca bloquear players de video conocidos
-        if (AppSettings.adBlockEnabled.value && !isKnownPlayer(host) && AdBlockEngine.isBlocked(host)) {
+        // Nunca bloquear players de video conocidos ni cuando está pausado en este sitio
+        if (isAdBlockActiveForCurrentPage() && !isKnownPlayer(host) && AdBlockEngine.isBlocked(host)) {
             Log.v(TAG, "BLOQUEADO: $host")
             RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, source, blocked = true))
             // Una instancia por petición: el stream de una respuesta no se comparte entre hilos
@@ -285,22 +380,27 @@ class VideoSnifferClient(
 
         // ── Capa 2: Detección pasiva de video ──────────────────────────────
         val isAudio = url in audioSources
-        val isVideoRequest = request.method.equals("GET", ignoreCase = true) && !isAudio && isVideoUrl(url)
+        val isPublic = isPublicMediaUrl(url)
+        val isVideoRequest = request.method.equals("GET", ignoreCase = true) && !isAudio && isVideoUrl(url) && isPublic
         RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, source, detected = isVideoRequest, note = "audio de la página".takeIf { isAudio }))
 
         if (isVideoRequest) {
             val streamType = detectStreamType(url)
             Log.i(TAG, "VIDEO DETECTADO [${streamType.name}]: $url")
 
+            val referer = request.requestHeaders.entries
+                .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.startsWith("http", ignoreCase = true) }
             val videoUrl = VideoUrl(
                 url = url,
                 type = streamType,
                 headers = request.requestHeaders,
-                sourceFrame = if (source == RequestLog.Source.PAGE) null else "subframe"
+                sourceFrame = if (source == RequestLog.Source.PAGE) null else (referer ?: "subframe")
             )
             onVideoDetected(videoUrl)
             // NO bloqueamos la petición — el player del sitio necesita cargar el video
-        } else if (request.method.equals("GET", ignoreCase = true) && isSubtitleUrl(url)) {
+        } else if (request.method.equals("GET", ignoreCase = true) && isSubtitleUrl(url) && isPublic) {
             onSubtitleDetected(SubtitleTrack(url))
         }
 
@@ -311,6 +411,7 @@ class VideoSnifferClient(
 
     override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
         super.onPageStarted(view, url, favicon)
+        currentPageHost = AppSettings.normalizeSiteHost(url)
         onPageStateChanged(PageState.Loading(url))
 
         // Sin document-start scripts, inyectar lo antes posible (best effort)
@@ -319,17 +420,19 @@ class VideoSnifferClient(
 
     override fun onPageFinished(view: WebView, url: String?) {
         super.onPageFinished(view, url)
+        if (url != null) currentPageHost = AppSettings.normalizeSiteHost(url)
         onPageStateChanged(PageState.Finished(url))
 
         // Sin document-start, re-inyectar: en onPageStarted pudo correr sobre el documento anterior
         if (!snifferRunsAtDocumentStart) injectScript(view, SNIFFER_SCRIPT)
-        injectScript(view, AD_CLEANER_SCRIPT)
+        if (isAdBlockActiveForCurrentPage()) injectScript(view, AD_CLEANER_SCRIPT)
     }
 
     /** Cambios de historial (incluye pushState de SPAs): actualiza atrás/adelante y la URL. */
     override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
         super.doUpdateVisitedHistory(view, url, isReload)
-        onPageStateChanged(PageState.HistoryUpdated(url, view.canGoBack(), view.canGoForward()))
+        if (url != null) currentPageHost = AppSettings.normalizeSiteHost(url)
+        onPageStateChanged(PageState.HistoryUpdated(url, view.canGoBack(), view.canGoForward(), isReload))
     }
 
     override fun onReceivedError(
@@ -357,8 +460,15 @@ class VideoSnifferClient(
             return true
         }
 
+        if (request.isForMainFrame) currentPageHost = AppSettings.normalizeSiteHost(url)
+        val adBlockActive = if (request.isForMainFrame) {
+            AppSettings.adBlockEnabled.value && !AppSettings.isSiteAdBlockPaused(host)
+        } else {
+            isAdBlockActiveForCurrentPage()
+        }
+
         // Bloquear redirecciones a dominios de ads que pasan como navegación
-        if (AppSettings.adBlockEnabled.value && !isKnownPlayer(host) && AdBlockEngine.isBlocked(host)) {
+        if (adBlockActive && !isKnownPlayer(host) && AdBlockEngine.isBlocked(host)) {
             Log.d(TAG, "Redirección bloqueada: $url")
             return true // true = nosotros manejamos (bloqueamos), no el WebView
         }
@@ -367,6 +477,9 @@ class VideoSnifferClient(
     }
 
     // ── Helpers privados ─────────────────────────────────────────────────────
+
+    private fun isAdBlockActiveForCurrentPage(): Boolean =
+        AppSettings.adBlockEnabled.value && !AppSettings.isSiteAdBlockPaused(currentPageHost)
 
     /** Players genéricos (JW Player) que nunca se bloquean: ningún sitio en particular. */
     private val playerDomains = setOf("jwplatform.com", "jwpcdn.com")
@@ -397,6 +510,11 @@ class VideoSnifferClient(
 sealed class PageState {
     data class Loading(val url: String?) : PageState()
     data class Finished(val url: String?) : PageState()
-    data class HistoryUpdated(val url: String?, val canGoBack: Boolean, val canGoForward: Boolean) : PageState()
+    data class HistoryUpdated(
+        val url: String?,
+        val canGoBack: Boolean,
+        val canGoForward: Boolean,
+        val isReload: Boolean = false
+    ) : PageState()
     data class Error(val message: String) : PageState()
 }

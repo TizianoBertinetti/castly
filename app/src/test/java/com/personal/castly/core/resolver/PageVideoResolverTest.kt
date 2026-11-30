@@ -85,4 +85,13 @@ class PageVideoResolverTest {
         assertTrue(PageVideoResolver.explain(Site.YOUTUBE, java.io.IOException("timeout")).contains("conectar"))
         assertTrue(PageVideoResolver.explain(Site.VK, IllegalStateException("?")).contains("actualizar la app"))
     }
+
+    @Test
+    fun aceptaEsquemaEnMayusculasYCaracteresNoEscapadosEnQuery() {
+        assertEquals("jNQXAC9IVRw", PageVideoResolver.youtubeId("HTTPS://WWW.YOUTUBE.COM/watch?v=jNQXAC9IVRw&x=1|2&y=[3]^{4}"))
+        assertEquals("x8abcd1", PageVideoResolver.dailymotionId("https://www.dailymotion.com/video/x8abcd1?tag={a}|[b]^1"))
+        val encodedReferer = VimeoResolver.safeReferer("https://sitio.example.com/película/año?q=hola mundo")
+        assertTrue("Referer debe ser ASCII válido: $encodedReferer", encodedReferer.all { it.code in 0x20..0x7E })
+        assertEquals("https://vimeo.com/", VimeoResolver.safeReferer("https://player.vimeo.com/video/123"))
+    }
 }

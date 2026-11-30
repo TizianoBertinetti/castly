@@ -1,7 +1,11 @@
 package com.personal.castly.ui.main
 
-import com.personal.castly.BuildConfig
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
@@ -10,33 +14,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal.castly.cast.CastManager
+import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.cast.RemoteControlSheet
 import com.personal.castly.ui.components.MiniPlayer
 import com.personal.castly.ui.home.HomeScreen
 import com.personal.castly.ui.settings.SettingsScreen
 import com.personal.castly.ui.theme.Castly
+import kotlinx.coroutines.launch
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     INICIO("Inicio", Icons.Default.Home),
@@ -52,8 +60,17 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 fun MainScreen(onOpenUrl: (String?) -> Unit) {
     var tab by rememberSaveable { mutableStateOf(MainTab.INICIO) }
     var showRemote by remember { mutableStateOf(false) }
+    var showChangeTv by remember { mutableStateOf(false) }
     val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
+    val castFailure by CastManager.failure.collectAsStateWithLifecycle()
+    LaunchedEffect(castSession.isCasting) {
+        if (!castSession.isCasting) showRemote = false
+    }
+    LaunchedEffect(castFailure) {
+        if (castFailure != null) showRemote = false
+    }
     val tabs = MainTab.entries
+    val stateHolder = rememberSaveableStateHolder()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val showSnackbar: (String) -> Unit = { message ->
@@ -76,6 +93,7 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
                         onClick = { showRemote = true }
                     )
                 }
+                HorizontalDivider(thickness = 1.dp, color = Castly.colors.divider)
                 NavigationBar(containerColor = Castly.colors.bar) {
                     tabs.forEach { item ->
                         NavigationBarItem(
@@ -84,9 +102,9 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
                             icon = { Icon(item.icon, contentDescription = null) },
                             label = { Text(item.label) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                 selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                indicatorColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -97,20 +115,53 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (tab) {
-                MainTab.INICIO -> HomeScreen(
-                    onOpenUrl = onOpenUrl,
-                    onShowSnackbar = showSnackbar
-                )
-                MainTab.AJUSTES -> SettingsScreen(
-                    onOpenUrl = onOpenUrl,
-                    onShowSnackbar = showSnackbar
-                )
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                label = "mainTab"
+            ) { currentTab ->
+                stateHolder.SaveableStateProvider(currentTab.name) {
+                    when (currentTab) {
+                        MainTab.INICIO -> HomeScreen(
+                            onOpenUrl = onOpenUrl,
+                            onShowSnackbar = showSnackbar
+                        )
+                        MainTab.AJUSTES -> SettingsScreen(
+                            onOpenUrl = onOpenUrl,
+                            onShowSnackbar = showSnackbar
+                        )
+                    }
+                }
             }
         }
     }
 
     if (showRemote && castSession.isCasting) {
-        RemoteControlSheet(sessionState = castSession, onDismiss = { showRemote = false })
+        RemoteControlSheet(
+            sessionState = castSession,
+            onDismiss = { showRemote = false },
+            onChangeTv = {
+                showRemote = false
+                showChangeTv = true
+            }
+        )
+    }
+
+    if (showChangeTv) {
+        CastDeviceSheet(
+            title = "Cambiar TV",
+            videoUrl = CastManager.currentCastVideo(),
+            pageTitle = castSession.videoTitle,
+            onDeviceSelected = { deviceId, choice ->
+                val device = CastManager.getDevice(deviceId)
+                val video = CastManager.currentCastVideo()
+                if (device != null && video != null) {
+                    CastManager.startCast(device, video, choice)
+                }
+                showChangeTv = false
+                showRemote = device != null && video != null
+            },
+            onDismiss = { showChangeTv = false }
+        )
     }
 }

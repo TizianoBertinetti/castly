@@ -20,7 +20,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 
-/** Players JSMpeg (sportplus.watch): MPEG-TS por WebSocket, reenviado al TV como un .ts continuo. */
+/** Players JSMpeg: MPEG-TS por WebSocket, reenviado al TV como un .ts continuo. */
 class WebSocketSourceTest {
 
     private lateinit var site: MockWebServer
@@ -138,5 +138,136 @@ class WebSocketSourceTest {
         val stream = ByteQueueStream(200)
         assertFalse(stream.awaitData(50))
         assertTrue(runCatching { stream.read() }.exceptionOrNull() is IOException)
+    }
+
+    @Test
+    fun closeWakesBlockedReaderAndAwaitDataImmediately() {
+        val stream = ByteQueueStream(10_000)
+        val started = java.util.concurrent.CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicInteger(-99)
+        val reader = Thread {
+            started.countDown()
+            result.set(stream.read())
+        }.apply { start() }
+        assertTrue(started.await(1, java.util.concurrent.TimeUnit.SECONDS))
+        Thread.sleep(40)
+        val start = System.currentTimeMillis()
+        stream.close()
+        reader.join(1_000)
+        val elapsed = System.currentTimeMillis() - start
+        assertFalse("reader siguió colgado", reader.isAlive)
+        assertEquals(-1, result.get())
+        assertFalse(stream.awaitData(1_000))
+        assertTrue("tardó $elapsed ms en despertar", elapsed < 1_000)
+    }
+
+    @Test
+    fun failSucceedsEvenWhenQueueIsFull() {
+        val stream = ByteQueueStream(500)
+        repeat(2_200) { stream.offer(tsPackets(1, it)) }
+        stream.fail("corte por servidor")
+        while (true) {
+            try {
+                val b = ByteArray(188)
+                val n = stream.read(b)
+                if (n < 0) break
+            } catch (e: IOException) {
+                assertTrue(e.message.orEmpty(), "corte por servidor" in e.message.orEmpty())
+                return
+            }
+        }
+        org.junit.Assert.fail("esperaba IOException al vaciar la cola")
+    }
+
+    @Test
+    fun alignToTsRejectsShortMessagesAndStraySyncNearEnd() {
+        assertNull(ByteQueueStream.alignToTs(byteArrayOf(0x47) + ByteArray(186)))
+        val bogus = ByteArray(250).apply { this[240] = 0x47 }
+        assertNull(ByteQueueStream.alignToTs(bogus))
+        val exactOne = tsPackets(1, 7)
+        assertArrayEquals(exactOne, ByteQueueStream.alignToTs(exactOne))
+    }
+
+    @Test
+    fun cancelledFlagAbortsAwaitDataAndNeverOpensPageRelay() {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stream = ByteQueueStream(10_000, cancelled)
+        Thread {
+            Thread.sleep(40)
+            cancelled.set(true)
+        }.apply { isDaemon = true; start() }
+        val start = System.currentTimeMillis()
+        assertFalse(stream.awaitData(5_000))
+        val elapsed = System.currentTimeMillis() - start
+        assertTrue("awaitData tardó $elapsed ms en cancelar", elapsed < 1_000)
+
+        // End-to-end: si se cancela el stream mientras el WS directo espera datos, nunca abre PageRelay
+        site.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
+        var relayed = false
+        MediaStreamServer.onPageRelay = { relayed = true }
+        val wsTarget = "ws://127.0.0.1:${site.port}/live?tok=cancel"
+        val session = MediaStreamServer.prepareWebSocket(wsTarget, emptyMap())
+        val socket = Socket("127.0.0.1", port).apply {
+            soTimeout = 5_000
+            val path = URL(MediaStreamServer.urlFor(session)).file
+            getOutputStream().apply {
+                write("GET $path HTTP/1.1\r\nHost: tv\r\nConnection: close\r\n\r\n".toByteArray())
+                flush()
+            }
+        }
+        Thread.sleep(150)
+        MediaStreamServer.cancelActiveStreams()
+        socket.close()
+        Thread.sleep(150)
+        assertFalse(relayed)
+        assertFalse(PageRelay.isWanted(wsTarget))
+        MediaStreamServer.onPageRelay = null
+    }
+
+    @Test
+    fun shortFramesAccumulateAndOverflowKeeps188ByteAlignmentAndPageRelayIsolatesUrls() {
+        val stream = ByteQueueStream(1_000)
+        // Tres fragmentos de 100 B (< 188 B) que forman paquetes TS alineados (100+100+100=300 -> 1 paquete de 188 B + 112 B)
+        val combined = byteArrayOf(1, 2, 3, 4) + tsPackets(3, 5)
+        var pos = 0
+        while (pos < combined.size) {
+            val end = minOf(pos + 100, combined.size)
+            stream.offer(combined.copyOfRange(pos, end))
+            pos = end
+        }
+        // Más 2_200 mensajes chicos (desborde de cola): lo que sobrevive sigue alineado a 188 B con 0x47
+        repeat(2_200) {
+            val frame = tsPackets(1, (it % 250) + 1)
+            stream.offer(frame.copyOfRange(0, 94))
+            stream.offer(frame.copyOfRange(94, 188))
+        }
+        stream.fail("fin")
+        val collected = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        while (true) {
+            try {
+                val n = stream.read(buf)
+                if (n < 0) break
+                collected.write(buf, 0, n)
+            } catch (_: IOException) {
+                break
+            }
+        }
+        val bytes = collected.toByteArray()
+        assertTrue(bytes.size >= 188)
+        assertEquals(0, bytes.size % 188)
+        for (i in bytes.indices step 188) assertEquals(0x47.toByte(), bytes[i])
+
+        // PageRelay: un push con la URL vieja no se mete en un stream recién abierto para otra URL
+        val oldUrl = "ws://a.example/live"
+        val newUrl = "ws://b.example/live"
+        val oldStream = PageRelay.open(oldUrl)
+        val newStream = PageRelay.open(newUrl)
+        PageRelay.push(oldUrl, tsPackets(1, 7))
+        assertFalse(newStream.awaitData(30))
+        PageRelay.push(newUrl, tsPackets(1, 8))
+        assertTrue(newStream.awaitData(100))
+        oldStream.close()
+        newStream.close()
     }
 }

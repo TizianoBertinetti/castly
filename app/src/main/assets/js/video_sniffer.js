@@ -98,6 +98,8 @@
     }
 
     const reported = new Set();
+    const hlsReported = new Set();
+    const dashReported = new Set();
 
     function bridge(method, absolute) {
         try {
@@ -162,9 +164,18 @@
 
     function reportHlsResponse(url) {
         const absolute = toAbsolute(urlOf(url));
-        if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
+        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute) || hlsReported.has(absolute)) return;
+        hlsReported.add(absolute);
         reported.add(absolute);
         bridge('onHlsDetected', absolute);
+    }
+
+    function reportDashResponse(url) {
+        const absolute = toAbsolute(urlOf(url));
+        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute) || dashReported.has(absolute)) return;
+        dashReported.add(absolute);
+        reported.add(absolute);
+        bridge('onDashDetected', absolute);
     }
 
     function reportUrlsInText(text) {
@@ -179,6 +190,13 @@
         return typeof text === 'string' && text.replace(/^﻿/, '').trimStart().startsWith('#EXTM3U');
     }
 
+    function startsWithMpd(text) {
+        if (typeof text !== 'string') return false;
+        const head = text.replace(/^﻿/, '').trimStart().slice(0, 1024)
+            .replace(/^(?:<\?[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*)*/, '');
+        return /^<mpd(?=[\s>/])/i.test(head);
+    }
+
     const M3U_BYTES = [0x23, 0x45, 0x58, 0x54, 0x4D, 0x33, 0x55]; // "#EXTM3U"
     function bytesStartWithM3u(buffer) {
         try {
@@ -187,6 +205,17 @@
             if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3; // BOM
             while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x0A || bytes[i] === 0x0D || bytes[i] === 0x09)) i++;
             return M3U_BYTES.every((b, k) => bytes[i + k] === b);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function bytesStartWithMpd(buffer) {
+        try {
+            const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 512));
+            let text = '';
+            for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+            return startsWithMpd(text);
         } catch (e) {
             return false;
         }
@@ -237,6 +266,33 @@
     }, origSetAttribute);
 
     // ── 3. Interceptar fetch() ───────────────────────────────────────────────
+    const MAX_INSPECT_BYTES = 200000;
+
+    function readCappedText(res, maxBytes) {
+        if (!res.body || typeof res.body.getReader !== 'function') {
+            return res.text().then(function(text) {
+                return text && text.length > maxBytes ? text.slice(0, 64) : text;
+            });
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let text = '';
+        let total = 0;
+        function step() {
+            return reader.read().then(function(chunk) {
+                if (!chunk || chunk.done) return text + decoder.decode();
+                total += chunk.value.byteLength;
+                if (total > maxBytes) {
+                    reader.cancel().catch(function() {});
+                    return text.length >= 64 ? text.slice(0, 64) : (text + decoder.decode(chunk.value, { stream: false })).slice(0, 64);
+                }
+                text += decoder.decode(chunk.value, { stream: true });
+                return step();
+            });
+        }
+        return step();
+    }
+
     const origFetch = window.fetch;
     if (origFetch) {
         window.fetch = mask(function fetch(input, init) {
@@ -259,13 +315,19 @@
             reportHlsResponse(url);
             return;
         }
+        if (contentType.includes('dash+xml')) {
+            reportDashResponse(url);
+            return;
+        }
         if (isSurelyMedia(contentType) || !response.body) return;
-        const length = parseInt(response.headers.get('content-length') || '0', 10);
+        const rawLength = response.headers.get('content-length');
+        const length = rawLength ? parseInt(rawLength, 10) : NaN;
 
-        if ((contentType.includes('json') || contentType.includes('text/plain')) && length < 200000) {
-            // Puede ser un playlist con Content-Type de texto o un JSON con la URL del video
-            response.clone().text().then(function(text) {
+        if ((contentType.includes('json') || contentType.includes('xml') || contentType.includes('text/plain')) && (Number.isNaN(length) || length < MAX_INSPECT_BYTES)) {
+            // Puede ser un playlist/MPD con Content-Type de texto/xml o un JSON con la URL del video
+            readCappedText(response.clone(), MAX_INSPECT_BYTES).then(function(text) {
                 if (startsWithM3u(text)) reportHlsResponse(url);
+                else if (startsWithMpd(text)) reportDashResponse(url);
                 else reportUrlsInText(text);
             }).catch(function() {});
             return;
@@ -273,9 +335,12 @@
         // Cualquier otra cosa (octet-stream, image/png, text/css...): mirar solo los primeros bytes
         const reader = response.clone().body.getReader();
         reader.read().then(function(chunk) {
-            if (chunk && chunk.value && bytesStartWithM3u(chunk.value.buffer.slice(
-                chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 64)))) {
-                reportHlsResponse(url);
+            if (chunk && chunk.value) {
+                const slice = chunk.value.buffer.slice(
+                    chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 512)
+                );
+                if (bytesStartWithM3u(slice)) reportHlsResponse(url);
+                else if (bytesStartWithMpd(slice)) reportDashResponse(url);
             }
             reader.cancel().catch(function() {});
         }).catch(function() {});
@@ -283,29 +348,48 @@
 
     // ── 4. Interceptar XMLHttpRequest ────────────────────────────────────────
     const origXhrOpen = XMLHttpRequest.prototype.open;
+    const xhrMeta = new WeakMap();
+    function onXhrLoad() {
+        try {
+            const meta = xhrMeta.get(this);
+            const contentType = (this.getResponseHeader('content-type') || '').toLowerCase();
+            const finalUrl = this.responseURL || (meta && meta.requestUrl);
+            if (contentType.includes('mpegurl')) {
+                reportHlsResponse(finalUrl);
+            } else if (contentType.includes('dash+xml')) {
+                reportDashResponse(finalUrl);
+            } else if (this.responseType === '' || this.responseType === 'text') {
+                const text = this.responseText;
+                if (startsWithM3u(text)) reportHlsResponse(finalUrl);
+                else if (startsWithMpd(text)) reportDashResponse(finalUrl);
+                else if (!isSurelyMedia(contentType)) reportUrlsInText(text);
+            } else if (this.responseType === 'json' && this.response && !isSurelyMedia(contentType)) {
+                reportUrlsInText(JSON.stringify(this.response));
+            } else if (this.responseType === 'document' && this.responseXML && this.responseXML.documentElement) {
+                if (/^mpd$/i.test(this.responseXML.documentElement.localName || this.responseXML.documentElement.nodeName)) {
+                    reportDashResponse(finalUrl);
+                }
+            } else if (this.responseType === 'arraybuffer' && this.response && !isSurelyMedia(contentType)) {
+                if (bytesStartWithM3u(this.response)) reportHlsResponse(finalUrl);
+                else if (bytesStartWithMpd(this.response)) reportDashResponse(finalUrl);
+            }
+        } catch (e) {}
+    }
     XMLHttpRequest.prototype.open = mask(function open(method, url) {
         reportUrl(url);
         const requestUrl = urlOf(url);
-        this.addEventListener('load', function() {
-            try {
-                const contentType = (this.getResponseHeader('content-type') || '').toLowerCase();
-                const finalUrl = this.responseURL || requestUrl;
-                if (contentType.includes('mpegurl')) {
-                    reportHlsResponse(finalUrl);
-                } else if (this.responseType === '' || this.responseType === 'text') {
-                    const text = this.responseText;
-                    if (startsWithM3u(text)) reportHlsResponse(finalUrl);
-                    else if (!isSurelyMedia(contentType)) reportUrlsInText(text);
-                } else if (this.responseType === 'arraybuffer' && this.response && !isSurelyMedia(contentType)) {
-                    if (bytesStartWithM3u(this.response)) reportHlsResponse(finalUrl);
-                }
-            } catch (e) {}
-        });
+        const existing = xhrMeta.get(this);
+        if (existing) {
+            existing.requestUrl = requestUrl;
+        } else {
+            xhrMeta.set(this, { requestUrl: requestUrl });
+            this.addEventListener('load', onXhrLoad);
+        }
         return origXhrOpen.apply(this, arguments);
     }, origXhrOpen);
 
     // ── 6. WebSockets con video (players JSMpeg: MPEG-TS dibujado en un <canvas>) ─
-    // sportplus.watch y parecidos no tienen URL de video: el player abre un WebSocket con un token
+    // Los players JSMpeg no tienen URL de video: el player abre un WebSocket con un token
     // y recibe MPEG-TS. Se avisa la URL para que el celular abra el suyo y, si el sitio no lo
     // acepta, le pase al celular lo que recibe el de la página ("relay").
     const nativeBtoa = window.btoa;
@@ -323,7 +407,7 @@
     }
 
     function startsWithTs(bytes) {
-        return bytes.length > 0 && bytes[0] === 0x47 && (bytes.length <= TS_PACKET || bytes[TS_PACKET] === 0x47);
+        return bytes.length >= TS_PACKET && bytes[0] === 0x47 && (bytes.length <= TS_PACKET || bytes[TS_PACKET] === 0x47);
     }
 
     /** JSMpeg viejo: cabecera "jsmp" y después video MPEG-1 crudo, sin TS. */
@@ -339,14 +423,6 @@
         return nativeBtoa.call(window, text);
     }
 
-    function withBytes(data, use) {
-        if (data instanceof ArrayBuffer) use(new Uint8Array(data));
-        else if (ArrayBuffer.isView(data)) use(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-        else if (typeof Blob !== 'undefined' && data instanceof Blob) {
-            data.arrayBuffer().then(function(buffer) { use(new Uint8Array(buffer)); }).catch(function() {});
-        }
-    }
-
     function watchSocket(ws, rawUrl) {
         let url;
         try {
@@ -359,33 +435,74 @@
         let isTs = false;
         let relaying = false;
         let relayCheck = null;
+        let pendingChain = null;
 
-        ws.addEventListener('message', function(event) {
-            if (typeof event.data === 'string') return;
-            withBytes(event.data, function(bytes) {
-                if (isTs) {
-                    if (relaying) bridgeWs('onWebSocketData', url, toBase64(bytes));
-                    return;
-                }
-                if (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES) return;
-                seen++;
-                seenBytes += bytes.length;
-                if (startsWithTs(bytes)) {
-                    isTs = true;
-                    bridgeWs('onWebSocketStream', url, window.location.href);
+        function cleanup() {
+            if (relayCheck) {
+                clearInterval(relayCheck);
+                relayCheck = null;
+            }
+            window.removeEventListener('pagehide', cleanup);
+        }
+
+        function handleBytes(bytes) {
+            if (isTs) {
+                if (relaying) bridgeWs('onWebSocketData', url, toBase64(bytes));
+                return;
+            }
+            if (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES) return;
+            seen++;
+            seenBytes += bytes.length;
+            if (startsWithTs(bytes)) {
+                isTs = true;
+                bridgeWs('onWebSocketStream', url, window.location.href);
+                if (!relayCheck) {
                     // El celular avisa si quiere los datos (no pudo abrir su propio socket)
                     relayCheck = setInterval(function() {
                         relaying = bridgeWs('isRelaying', url) === true;
                     }, 1000);
-                } else if (startsWithJsmp(bytes) ||
-                    (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES)) {
-                    bridgeWs('onUnsupportedPlayer', 'websocket', url);
                 }
+            } else if (startsWithJsmp(bytes) ||
+                (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES)) {
+                bridgeWs('onUnsupportedPlayer', 'websocket', url);
+            }
+        }
+
+        ws.addEventListener('message', function(event) {
+            const data = event.data;
+            if (typeof data === 'string') return;
+            let chunkPromise = null;
+            if (data instanceof ArrayBuffer) {
+                if (!pendingChain) {
+                    handleBytes(new Uint8Array(data));
+                    return;
+                }
+                chunkPromise = Promise.resolve(new Uint8Array(data));
+            } else if (ArrayBuffer.isView(data)) {
+                const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                if (!pendingChain) {
+                    handleBytes(view);
+                    return;
+                }
+                chunkPromise = Promise.resolve(view);
+            } else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+                chunkPromise = data.arrayBuffer().then(function(buffer) { return new Uint8Array(buffer); });
+            } else {
+                return;
+            }
+            const chain = (pendingChain || Promise.resolve()).then(function() {
+                return chunkPromise;
+            }).then(handleBytes).catch(function() {});
+            pendingChain = chain;
+            chain.then(function() {
+                if (pendingChain === chain) pendingChain = null;
+            }, function() {
+                if (pendingChain === chain) pendingChain = null;
             });
         });
-        ws.addEventListener('close', function() {
-            if (relayCheck) clearInterval(relayCheck);
-        });
+        ws.addEventListener('close', cleanup);
+        ws.addEventListener('error', cleanup);
+        window.addEventListener('pagehide', cleanup);
     }
 
     const OrigWebSocket = window.WebSocket;

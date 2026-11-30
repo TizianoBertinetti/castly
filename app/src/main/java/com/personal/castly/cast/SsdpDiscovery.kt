@@ -39,6 +39,7 @@ object SsdpDiscovery {
     private const val SEARCH_ROUNDS = 3
     private const val SEARCH_INTERVAL_MS = 400L
     private const val DESCRIPTION_TIMEOUT_MS = 3000
+    private const val NOT_RENDERER_TTL_MS = 5 * 60_000L
     private const val UDP_BUFFER_SIZE = 8192
 
     private val SEARCH_TARGETS = listOf(
@@ -49,8 +50,8 @@ object SsdpDiscovery {
     )
 
     private val devices = ConcurrentHashMap<String, DiscoveredDevice>()
-    /** Descripciones sin AVTransport (routers, NAS, la parte "control remoto" del TV): no se vuelven a bajar. */
-    private val notRenderers = ConcurrentHashMap.newKeySet<String>()
+    /** Descripciones sin AVTransport (routers, NAS, la parte "control remoto" del TV), con TTL. */
+    private val notRenderers = ConcurrentHashMap<String, Long>()
 
     fun getDevice(id: String): DiscoveredDevice? = devices[id]
 
@@ -64,6 +65,7 @@ object SsdpDiscovery {
         knownLocations: Collection<String> = emptyList(),
         onUpdate: (List<DiscoveredDevice>) -> Unit = {}
     ): List<DiscoveredDevice> = withContext(Dispatchers.IO) {
+        notRenderers.clear()
         val found = ConcurrentHashMap<String, DiscoveredDevice>()
         val seenLocations = ConcurrentHashMap.newKeySet<String>()
 
@@ -77,22 +79,26 @@ object SsdpDiscovery {
 
         knownLocations.forEach { offer(it, null) }
 
-        val multicastLock = acquireMulticastLock(context)
-        val searchSocket = try {
-            openSearchSocket()
-        } catch (e: IOException) {
-            Log.e(TAG, "No se pudo abrir el socket SSDP (¿sin Wi-Fi?): ${e.message}")
-            null
-        }
-        val notifySocket = openNotifySocket()
+        var multicastLock: WifiManager.MulticastLock? = null
+        var searchSocket: MulticastSocket? = null
+        var notifySocket: MulticastSocket? = null
         try {
+            multicastLock = acquireMulticastLock(context)
+            searchSocket = try {
+                openSearchSocket()
+            } catch (e: IOException) {
+                Log.e(TAG, "No se pudo abrir el socket SSDP (¿sin Wi-Fi?): ${e.message}")
+                null
+            }
+            notifySocket = openNotifySocket()
             val deadline = System.currentTimeMillis() + LISTEN_MS
             val listeners = listOfNotNull(searchSocket, notifySocket).map { socket ->
                 launch { receiveUntil(socket, deadline) { message, sender -> parseAnnouncement(message)?.let { offer(it, sender) } } }
             }
-            if (searchSocket != null) {
+            val activeSearch = searchSocket
+            if (activeSearch != null) {
                 repeat(SEARCH_ROUNDS) {
-                    sendSearch(searchSocket)
+                    sendSearch(activeSearch)
                     delay(SEARCH_INTERVAL_MS)
                 }
             }
@@ -100,7 +106,7 @@ object SsdpDiscovery {
         } finally {
             searchSocket?.close()
             notifySocket?.close()
-            if (multicastLock.isHeld) multicastLock.release()
+            if (multicastLock?.isHeld == true) multicastLock.release()
         }
         found
     }.let { found ->
@@ -198,7 +204,11 @@ object SsdpDiscovery {
 
     /** Baja y lee la descripción; null si no es un renderer o no contestó. */
     fun describe(location: String, senderIp: String?): DiscoveredDevice? {
-        if (location in notRenderers) return null
+        val negativeUntil = notRenderers[location]
+        if (negativeUntil != null) {
+            if (negativeUntil > System.currentTimeMillis()) return null
+            notRenderers.remove(location, negativeUntil)
+        }
         var server = ""
         val xml = try {
             val connection = LanNetwork.openConnection(location).apply {
@@ -221,7 +231,7 @@ object SsdpDiscovery {
         val address = senderIp ?: runCatching { URL(location).host }.getOrNull().orEmpty()
         val device = parseDeviceDescription(xml, location, address, server)
         if (device == null) {
-            notRenderers += location
+            notRenderers[location] = System.currentTimeMillis() + NOT_RENDERER_TTL_MS
         } else {
             devices[device.id] = device
         }
@@ -234,7 +244,7 @@ object SsdpDiscovery {
      */
     fun parseDeviceDescription(xml: String, locationUrl: String, senderIp: String, server: String = ""): DiscoveredDevice? {
         val base = xmlValue(xml, "URLBase") ?: locationUrl
-        val services = Regex("<service>(.*?)</service>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+        val services = Regex("""<(?:\w+:)?service\b[^>]*>(.*?)</(?:\w+:)?service>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             .findAll(xml)
             .map { it.groupValues[1] }
             .toList()
@@ -282,10 +292,12 @@ object SsdpDiscovery {
     }
 
     private fun xmlValue(xml: String, tagName: String): String? {
-        val start = xml.indexOf("<$tagName", ignoreCase = true).takeIf { it >= 0 } ?: return null
-        val tagEnd = xml.indexOf('>', start).takeIf { it >= 0 } ?: return null
-        val end = xml.indexOf("</$tagName>", tagEnd, ignoreCase = true).takeIf { it >= 0 } ?: return null
-        return DlnaController.unescapeXml(xml.substring(tagEnd + 1, end)).trim().takeIf { it.isNotBlank() }
+        val escaped = Regex.escape(tagName)
+        val match = Regex(
+            """<(?:\w+:)?$escaped(?:\s+(?:[^/>]|/(?!>))*)?>(.*?)</(?:\w+:)?$escaped\s*>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        ).find(xml) ?: return null
+        return DlnaController.unescapeXml(match.groupValues[1]).trim().takeIf { it.isNotBlank() }
     }
 
     private fun acquireMulticastLock(context: Context): WifiManager.MulticastLock {

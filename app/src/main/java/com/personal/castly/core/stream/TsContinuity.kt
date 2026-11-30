@@ -24,12 +24,15 @@ class TsContinuity {
 
     fun process(segment: ByteArray, discontinuity: Boolean): ByteArray {
         // Fin de lo enviado: cada PES (sobre todo de audio) dura hasta el siguiente, así que se
-        // estima con la distancia entre los dos últimos de cada pista.
-        val end = lastTime.maxOfOrNull { (pid, t) -> t + (lastDelta[pid] ?: 0L) }
+        // estima con la distancia entre los dos últimos de cada pista (comparación modular de 33 bits).
+        val end = lastTime.entries.fold<Map.Entry<Int, Long>, Long?>(null) { best, (pid, t) ->
+            val candidate = (t + (lastDelta[pid] ?: 0L)) and WRAP
+            if (best == null || wrapped(candidate - best) > 0) candidate else best
+        }
         val first = firstTime(segment)
         if (end != null && first != null) {
             val jump = wrapped(((first + offset) and WRAP) - end)
-            if (discontinuity || jump < -MAX_BACKWARD || jump > MAX_FORWARD) offset = end + FRAME_GAP - first
+            if (discontinuity || jump < -MAX_BACKWARD || jump > MAX_FORWARD) offset = (end + FRAME_GAP - first) and WRAP
         }
         var i = 0
         while (i + PACKET <= segment.size) {
@@ -52,7 +55,8 @@ class TsContinuity {
             if (afLen > 0 && d[i + 5].toInt() and 0x10 != 0 && afLen >= 7) shiftPcr(d, i + 6)
             payload += 1 + afLen
         }
-        val hasPayload = afc and 0x1 != 0 && payload < i + PACKET
+        val packetEnd = i + PACKET
+        val hasPayload = afc and 0x1 != 0 && payload < packetEnd
 
         // Contador de continuidad: solo avanza en paquetes con payload
         val cc = if (hasPayload) {
@@ -64,27 +68,34 @@ class TsContinuity {
         }
         d[i + 3] = ((d[i + 3].toInt() and 0xF0) or cc).toByte()
 
-        if (hasPayload && pusi && isPesStart(d, payload, i + PACKET)) shiftPes(d, payload, pid)
+        if (hasPayload && pusi && isPesStart(d, payload, packetEnd)) shiftPes(d, payload, packetEnd, pid)
     }
 
-    private fun shiftPes(d: ByteArray, p: Int, pid: Int) {
-        if (p + 14 > d.size) return
+    private fun shiftPes(d: ByteArray, p: Int, end: Int, pid: Int) {
+        if (p + 14 > end) return
         val flags = (d[p + 7].toInt() and 0xFF) shr 6
         var time: Long? = null
-        if (flags and 0x2 != 0 && p + 14 <= d.size) {
+        if (flags and 0x2 != 0 && p + 14 <= end) {
             val pts = shift(readTs(d, p + 9))
             writeTs(d, p + 9, pts)
             time = pts
         }
-        if (flags == 3 && p + 19 <= d.size) {
+        if (flags == 3 && p + 19 <= end) {
             val dts = shift(readTs(d, p + 14))
             writeTs(d, p + 14, dts)
             time = dts
         }
         if (time != null) {
             val prev = lastTime[pid]
-            if (prev != null && time > prev && time - prev < MAX_PES_GAP) lastDelta[pid] = time - prev
-            if (prev == null || time > prev) lastTime[pid] = time
+            if (prev == null) {
+                lastTime[pid] = time
+            } else {
+                val diff = wrapped(time - prev)
+                if (diff > 0) {
+                    if (diff < MAX_PES_GAP) lastDelta[pid] = diff
+                    lastTime[pid] = time
+                }
+            }
         }
     }
 
@@ -116,18 +127,23 @@ class TsContinuity {
         var i = 0
         var seen = 0
         while (i + PACKET <= d.size && seen < 8) {
-            if (d[i] == SYNC && d[i + 1].toInt() and 0x40 != 0) {
+            if (d[i] != SYNC) { i++; continue }
+            if (d[i + 1].toInt() and 0x40 != 0) {
+                val packetEnd = i + PACKET
                 val afc = (d[i + 3].toInt() shr 4) and 0x3
                 var p = i + 4
                 if (afc and 0x2 != 0) p += 1 + (d[i + 4].toInt() and 0xFF)
-                if (afc and 0x1 != 0 && isPesStart(d, p, i + PACKET) && p + 14 <= d.size) {
+                if (afc and 0x1 != 0 && isPesStart(d, p, packetEnd)) {
                     val flags = (d[p + 7].toInt() and 0xFF) shr 6
-                    val t = when (flags) {
-                        3 -> readTs(d, p + 14)
-                        2 -> readTs(d, p + 9)
+                    val t = when {
+                        flags == 3 && p + 19 <= packetEnd -> readTs(d, p + 14)
+                        flags == 2 && p + 14 <= packetEnd -> readTs(d, p + 9)
                         else -> null
                     }
-                    if (t != null) { min = min?.let { minOf(it, t) } ?: t; seen++ }
+                    if (t != null) {
+                        min = min?.let { cur -> if (wrapped(t - cur) < 0) t else cur } ?: t
+                        seen++
+                    }
                 }
             }
             i += PACKET

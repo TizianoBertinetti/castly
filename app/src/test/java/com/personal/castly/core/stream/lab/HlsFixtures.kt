@@ -266,7 +266,7 @@ object HlsFixtures {
     }
 
     private fun findTool(name: String): File? {
-        val exe = if (System.getProperty("os.name").startsWith("Windows")) "$name.exe" else name
+        val exe = if (System.getProperty("os.name").orEmpty().startsWith("Windows")) "$name.exe" else name
         System.getenv(name.uppercase())?.let { File(it) }?.takeIf { it.isFile }?.let { return it }
         System.getenv("PATH").orEmpty().split(File.pathSeparator).map { File(it, exe) }.firstOrNull { it.isFile }?.let { return it }
         val winget = File(System.getenv("LOCALAPPDATA").orEmpty(), "Microsoft/WinGet/Packages")

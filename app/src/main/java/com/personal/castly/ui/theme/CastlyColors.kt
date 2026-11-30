@@ -16,25 +16,20 @@ class CastlyColors(
     val field: Color,
     /** Divisores. */
     val divider: Color,
-    /** Elemento presionado o seleccionado. */
-    val pressed: Color,
-    /** Acción principal presionada. */
+    /** Línea inferior de encabezado / acción principal presionada. */
     val primaryPressed: Color,
-    /** Rojo usado como texto de acento (títulos de grupo, etiquetas). */
+    /** Color legible para texto de acento (etiquetas de sección, links y subtítulos destacados). */
     val accentText: Color,
-    /** Detalles (punto "en vivo", progreso) sobre un encabezado: rojo sobre la diagonal de Colón, claro sobre el encabezado liso. */
+    /** Fondo de encabezado cuando no usa diagonal dividida. */
+    val headerBg: Color,
+    /** Texto e íconos principales sobre un encabezado o mini player. */
+    val onHeader: Color,
+    /** Detalles (punto "en vivo", progreso) sobre un encabezado o mini player. */
     val headerAccent: Color,
-    /** Texto secundario sobre un encabezado. */
+    /** Texto secundario sobre un encabezado o mini player. */
     val headerMuted: Color,
-    /** Borde de los campos de texto (Colón lo usa rojo). */
+    /** Borde de los campos de texto. */
     val fieldBorder: Color,
-    /** Texto apagado (más tenue que onSurfaceVariant). */
-    val muted: Color,
-    /** Foco y vínculos. */
-    val link: Color,
-    val okInk: Color, val okBg: Color,
-    val warnInk: Color, val warnBg: Color,
-    val errInk: Color, val errBg: Color,
     /** true solo en Claro: lo usan las barras del sistema y los fondos translúcidos. */
     val isLight: Boolean,
     /** true solo en Colón: encabezados con la diagonal rojinegra. */

@@ -24,6 +24,8 @@ class FakeRenderer : AutoCloseable {
     val busyPlays = AtomicInteger(0)
     /** Cuántos GetTransportInfo contesta TRANSITIONING después de SetAVTransportURI. */
     val loadingPolls = AtomicInteger(0)
+    /** TVs que empiezan a reproducir solos apenas reciben SetAVTransportURI (sin esperar Play). */
+    @Volatile var autoPlayOnSetUri: Boolean = false
     @Volatile var sink = "http-get:*:video/mp4:*,http-get:*:video/mpeg:*"
     @Volatile var state = "NO_MEDIA_PRESENT"
     @Volatile var status = "OK"
@@ -88,12 +90,18 @@ class FakeRenderer : AutoCloseable {
             val mime = Regex("""protocolInfo=&quot;http-get:\*:([^:]+):""").find(body)?.groupValues?.get(1)
             if (mime in rejectedMimeTypes) fault(714) else {
                 uri = Regex("<CurrentURI>(.*?)</CurrentURI>").find(body)?.groupValues?.get(1).orEmpty().replace("&amp;", "&")
-                state = if (loadingPolls.get() > 0) "TRANSITIONING" else "STOPPED"
+                state = when {
+                    loadingPolls.get() > 0 -> "TRANSITIONING"
+                    autoPlayOnSetUri -> "PLAYING"
+                    else -> "STOPPED"
+                }
                 ok(action)
             }
         }
         "GetTransportInfo" -> {
-            if (onPlay == null && state == "TRANSITIONING" && loadingPolls.decrementAndGet() <= 0) state = "STOPPED"
+            if (onPlay == null && state == "TRANSITIONING" && loadingPolls.decrementAndGet() <= 0) {
+                state = if (autoPlayOnSetUri) "PLAYING" else "STOPPED"
+            }
             ok(action, "<CurrentTransportState>$state</CurrentTransportState><CurrentTransportStatus>$status</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>")
         }
         "Play" -> if (busyPlays.getAndDecrement() > 0) fault(701) else {

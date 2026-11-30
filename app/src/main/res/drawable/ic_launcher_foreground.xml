@@ -1,36 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Ícono foreground: la tele en contorno con las ondas del cast, en tinta (dentro de la zona segura de 66dp) -->
+<!-- Ícono foreground (Propuesta 2): celular coral enviando ondas al televisor sobre tinta (zona segura 66dp) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
+    <!-- Televisor receptor arriba-derecha (#F2EEE6) -->
     <path
-        android:strokeColor="#23211D"
+        android:strokeColor="#F2EEE6"
+        android:strokeWidth="5"
+        android:strokeLineCap="butt"
+        android:pathData="M52,58 H80 A4.5,4.5 0 0 0 84.5,53.5 V29.5 A4.5,4.5 0 0 0 80,25 H42.5 A4.5,4.5 0 0 0 38,29.5 V39" />
+    <path
+        android:strokeColor="#F2EEE6"
+        android:strokeWidth="5"
+        android:strokeLineCap="butt"
+        android:pathData="M65,58 V66" />
+    <path
+        android:strokeColor="#F2EEE6"
+        android:strokeWidth="5"
+        android:strokeLineCap="butt"
+        android:pathData="M54,66 H76" />
+    <path
+        android:fillColor="#F2EEE6"
+        android:pathData="M64,36 L74,41.5 L64,47 Z" />
+
+    <!-- Celular emisor abajo-izquierda (#E06A50) con pantalla interior perforada -->
+    <path
+        android:fillColor="#E06A50"
+        android:fillType="evenOdd"
+        android:pathData="M26.2,50 H37.8 A3.2,3.2 0 0 1 41,53.2 V78.8 A3.2,3.2 0 0 1 37.8,82 H26.2 A3.2,3.2 0 0 1 23,78.8 V53.2 A3.2,3.2 0 0 1 26.2,50 Z M28,55 H36 A1,1 0 0 1 37,56 V73 A1,1 0 0 1 36,74 H28 A1,1 0 0 1 27,73 V56 A1,1 0 0 1 28,55 Z" />
+
+    <!-- Ondas de señal desde el celular hacia la pantalla del televisor -->
+    <path
+        android:strokeColor="#E06A50"
         android:strokeWidth="4.5"
-        android:pathData="M35,36 H73 A5,5 0 0 1 78,41 V62 A5,5 0 0 1 73,67 H35 A5,5 0 0 1 30,62 V41 A5,5 0 0 1 35,36 Z" />
+        android:strokeLineCap="butt"
+        android:pathData="M40,40.5 A10.5,10.5 0 0 1 50.5,51" />
     <path
-        android:strokeColor="#23211D"
+        android:strokeColor="#E06A50"
         android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:pathData="M45,76 H63" />
-    <path
-        android:strokeColor="#23211D"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round"
-        android:pathData="M37,54 A6,6 0 0 1 43,60" />
-    <path
-        android:strokeColor="#23211D"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round"
-        android:pathData="M37,48 A12,12 0 0 1 49,60" />
-    <path
-        android:strokeColor="#23211D"
-        android:strokeWidth="3.5"
-        android:strokeLineCap="round"
-        android:pathData="M37,42 A18,18 0 0 1 55,60" />
-    <path
-        android:fillColor="#23211D"
-        android:pathData="M34,60 A3,3 0 1 1 40,60 A3,3 0 1 1 34,60 Z" />
+        android:strokeLineCap="butt"
+        android:pathData="M40,32 A19,19 0 0 1 59,51" />
 </vector>

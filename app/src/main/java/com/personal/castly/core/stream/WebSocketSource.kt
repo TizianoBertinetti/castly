@@ -4,25 +4,32 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Video que la página recibe por un WebSocket: los players JSMpeg (sportplus.watch y parecidos)
- * reciben MPEG-TS con video MPEG-1 y lo dibujan en un <canvas>, así que no hay URL que el TV pueda
- * pedir. El celular abre el socket con los headers de la página y le pasa los bytes al TV como
- * un .ts continuo. Si el sitio no le acepta el socket (token de un solo uso), [PageRelay] toma lo
- * que recibe el de la propia página.
+ * Video que la página recibe por un WebSocket: los players JSMpeg reciben MPEG-TS con video MPEG-1
+ * y lo dibujan en un <canvas>, así que no hay URL que el TV pueda pedir. El celular abre el socket
+ * con los headers de la página y le pasa los bytes al TV como un .ts continuo. Si el sitio no le
+ * acepta el socket (token de un solo uso), [PageRelay] toma lo que recibe el de la propia página.
  */
 object WebSocketSource {
 
     /** Abre un WebSocket propio a [url]. Los errores llegan al leer (o en [ByteQueueStream.awaitData]). */
-    fun open(upstream: UpstreamClient, url: String, headers: Map<String, String>, readTimeoutMs: Long = READ_TIMEOUT_MS): ByteQueueStream {
+    fun open(
+        upstream: UpstreamClient,
+        url: String,
+        headers: Map<String, String>,
+        readTimeoutMs: Long = READ_TIMEOUT_MS,
+        cancelled: AtomicBoolean? = null
+    ): ByteQueueStream {
         lateinit var socket: WebSocket
-        val stream = ByteQueueStream(readTimeoutMs) { socket.cancel() }
+        val stream = ByteQueueStream(readTimeoutMs, cancelled) { socket.cancel() }
         socket = upstream.openWebSocket(url, headers, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 stream.offer(bytes.toByteArray())
@@ -30,7 +37,8 @@ object WebSocketSource {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 stream.fail("el WebSocket se cerró ($code${reason.takeIf { it.isNotBlank() }?.let { ", $it" } ?: ""})")
-                webSocket.close(code, null)
+                val closeCode = if (code in 1000..4999 && code != 1005 && code != 1006 && code != 1015) code else 1000
+                runCatching { webSocket.close(closeCode, null) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -51,46 +59,55 @@ object WebSocketSource {
  */
 object PageRelay {
 
-    @Volatile private var wanted: String? = null
-    @Volatile private var sink: ByteQueueStream? = null
+    private class Slot(val url: String, val sink: ByteQueueStream)
+    @Volatile private var active: Slot? = null
 
-    fun isWanted(url: String): Boolean = wanted == url
+    fun isWanted(url: String): Boolean = active?.url == url
+
+    /** true mientras haya una pestaña retransmitiendo un WebSocket JSMpeg al TV. */
+    fun isActive(): Boolean = active != null
 
     /** Empieza a pedirle a la página los datos de [url]. El que había antes queda sin datos. */
     @Synchronized
-    fun open(url: String, readTimeoutMs: Long = WebSocketSource.READ_TIMEOUT_MS): ByteQueueStream {
-        sink?.fail("lo reemplazó otra conexión del TV")
+    fun open(
+        url: String,
+        readTimeoutMs: Long = WebSocketSource.READ_TIMEOUT_MS,
+        cancelled: AtomicBoolean? = null
+    ): ByteQueueStream {
+        active?.sink?.fail("lo reemplazó otra conexión del TV")
         lateinit var stream: ByteQueueStream
-        stream = ByteQueueStream(readTimeoutMs) { release(stream) }
-        sink = stream
-        wanted = url
+        stream = ByteQueueStream(readTimeoutMs, cancelled) { release(stream) }
+        active = Slot(url, stream)
         return stream
     }
 
     fun push(url: String, bytes: ByteArray) {
-        if (url == wanted) sink?.offer(bytes)
+        val current = active ?: return
+        if (current.url == url) current.sink.offer(bytes)
     }
 
     @Synchronized
     private fun release(stream: ByteQueueStream) {
-        if (sink !== stream) return
-        sink = null
-        wanted = null
+        if (active?.sink === stream) active = null
     }
 }
 
 /**
  * Los mensajes de un WebSocket leídos como un stream. El primero se corta en el primer paquete TS
- * (0x47) para que el TV no reciba basura al principio. Si el TV lee más lento de lo que llega, se
- * descarta lo más viejo: es en vivo y no tiene sentido quedarse atrás.
+ * (0x47) para que el TV no reciba basura al principio. Cada mensaje encolado es múltiplo exacto de
+ * 188 B, así si el TV lee más lento de lo que llega y se descarta lo más viejo nunca queda desalineado.
  */
 class ByteQueueStream(
     private val readTimeoutMs: Long,
+    private val cancelled: AtomicBoolean? = null,
     private val onClose: () -> Unit = {}
 ) : InputStream() {
 
     private val queue = LinkedBlockingQueue<ByteArray>(MAX_CHUNKS)
     private val firstData = CountDownLatch(1)
+    private val offerLock = Any()
+    private val alignBuf = ByteArrayOutputStream()
+    private var remainder = ByteArray(0)
     private var current: ByteArray? = null
     private var position = 0
     @Volatile private var aligned = false
@@ -99,23 +116,57 @@ class ByteQueueStream(
         private set
 
     fun offer(bytes: ByteArray) {
-        if (closed || failure != null) return
-        val chunk = if (aligned) bytes else alignToTs(bytes) ?: return
-        aligned = true
-        while (!queue.offer(chunk)) queue.poll()
-        firstData.countDown()
+        synchronized(offerLock) {
+            if (closed || failure != null || cancelled?.get() == true || bytes.isEmpty()) return
+            val chunk = if (!aligned) {
+                alignBuf.write(bytes)
+                var acc = alignBuf.toByteArray()
+                if (acc.size > TS_PACKET * 8) {
+                    val tail = acc.copyOfRange(acc.size - TS_PACKET * 2, acc.size)
+                    alignBuf.reset()
+                    alignBuf.write(tail)
+                    acc = tail
+                }
+                val hit = alignToTs(acc) ?: return
+                aligned = true
+                alignBuf.reset()
+                val alignedLen = (hit.size / TS_PACKET) * TS_PACKET
+                remainder = if (alignedLen < hit.size) hit.copyOfRange(alignedLen, hit.size) else ByteArray(0)
+                if (alignedLen == 0) return
+                if (alignedLen == hit.size) hit else hit.copyOfRange(0, alignedLen)
+            } else {
+                val combined = if (remainder.isEmpty()) bytes else remainder + bytes
+                val alignedLen = (combined.size / TS_PACKET) * TS_PACKET
+                remainder = if (alignedLen < combined.size) combined.copyOfRange(alignedLen, combined.size) else ByteArray(0)
+                if (alignedLen == 0) return
+                if (alignedLen == combined.size) combined else combined.copyOfRange(0, alignedLen)
+            }
+            while (!queue.offer(chunk)) queue.poll()
+            firstData.countDown()
+        }
     }
 
     fun fail(message: String) {
         if (failure != null) return
         failure = message
-        queue.offer(END)
+        enqueueEnd()
         firstData.countDown()
     }
 
-    /** true si llegaron datos en [timeoutMs]; false si no llegó nada o el socket falló antes. */
-    fun awaitData(timeoutMs: Long): Boolean {
-        firstData.await(timeoutMs, TimeUnit.MILLISECONDS)
+    private fun enqueueEnd() {
+        while (!queue.offer(END)) queue.poll()
+    }
+
+    /** true si llegaron datos en [timeoutMs]; false si no llegó nada, se canceló o el socket falló antes. */
+    fun awaitData(timeoutMs: Long, cancelFlag: AtomicBoolean? = this.cancelled): Boolean {
+        if (closed || cancelFlag?.get() == true) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!closed && cancelFlag?.get() != true) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            if (firstData.await(minOf(remaining, POLL_SLICE_MS), TimeUnit.MILLISECONDS)) break
+        }
+        if (closed || cancelFlag?.get() == true) return false
         return queue.peek().let { it != null && it !== END }
     }
 
@@ -126,6 +177,7 @@ class ByteQueueStream(
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
         if (len == 0) return 0
+        val deadline = System.currentTimeMillis() + readTimeoutMs
         while (true) {
             val chunk = current
             if (chunk != null && position < chunk.size) {
@@ -134,12 +186,13 @@ class ByteQueueStream(
                 position += count
                 return count
             }
-            if (closed) return -1
-            val next = queue.poll(readTimeoutMs, TimeUnit.MILLISECONDS)
-                ?: throw IOException("el WebSocket no mandó nada en ${readTimeoutMs / 1000} s")
+            if (closed || cancelled?.get() == true) return -1
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) throw IOException("el WebSocket no mandó nada en ${readTimeoutMs / 1000} s")
+            val next = queue.poll(minOf(remaining, POLL_SLICE_MS), TimeUnit.MILLISECONDS) ?: continue
             if (next === END) {
-                queue.offer(END) // las próximas lecturas también terminan
-                failure?.let { throw IOException(it) }
+                enqueueEnd() // las próximas lecturas también terminan
+                if (!closed && cancelled?.get() != true) failure?.let { throw IOException(it) }
                 return -1
             }
             current = next
@@ -150,21 +203,29 @@ class ByteQueueStream(
     override fun close() {
         if (closed) return
         closed = true
+        enqueueEnd()
+        firstData.countDown()
         onClose()
     }
 
     companion object {
         private const val TS_PACKET = 188
+        private const val POLL_SLICE_MS = 100L
         /** Unos segundos de video: los mensajes de JSMpeg son de pocos KB. */
         private const val MAX_CHUNKS = 2048
         private val END = ByteArray(0)
 
-        /** Desde el primer 0x47 seguido de otro a 188 bytes (o al final); null si no hay ninguno. */
+        /** Desde el primer 0x47 seguido de otro a 188 bytes (o al completar un paquete exacto); null si no hay ninguno. */
         internal fun alignToTs(bytes: ByteArray): ByteArray? {
-            for (i in bytes.indices) {
-                if (bytes[i] != SYNC) continue
-                val next = i + TS_PACKET
-                if (next >= bytes.size || bytes[next] == SYNC) return if (i == 0) bytes else bytes.copyOfRange(i, bytes.size)
+            if (bytes.size < TS_PACKET) return null
+            for (i in 0 until bytes.size - TS_PACKET) {
+                if (bytes[i] == SYNC && bytes[i + TS_PACKET] == SYNC) {
+                    return if (i == 0) bytes else bytes.copyOfRange(i, bytes.size)
+                }
+            }
+            if (bytes.size < TS_PACKET * 2) {
+                val offset = bytes.size - TS_PACKET
+                if (bytes[offset] == SYNC) return if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size)
             }
             return null
         }

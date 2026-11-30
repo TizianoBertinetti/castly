@@ -20,6 +20,6 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
-    <color name="castly_paper_dark">#0F0F10</color>
-    <color name="castly_paper_light">#F2EEE6</color>
+    <color name="castly_paper_dark">#0B0E14</color>
+    <color name="castly_paper_light">#F6F7FA</color>
 </resources>

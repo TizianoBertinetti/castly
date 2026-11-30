@@ -2,19 +2,31 @@ package com.personal.castly.data.history
 
 import com.personal.castly.core.sniffer.SplitStreams
 import com.personal.castly.core.sniffer.StreamType
+import com.personal.castly.core.sniffer.SubtitleTrack
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.core.stream.HlsPlaylist
 import com.personal.castly.core.stream.StreamOptions
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class CastQueueAndChoiceTest {
 
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     @After
-    fun clean() = CastQueue.clear()
+    fun clean() {
+        CastQueue.clear()
+        CastQueue.flushForTest()
+        CastQueue.initForTest(null)
+    }
 
     @Test
     fun `la cola va en orden y no repite`() {
@@ -26,6 +38,27 @@ class CastQueueAndChoiceTest {
         assertEquals(a, CastQueue.next())
         assertEquals(b, CastQueue.next())
         assertNull(CastQueue.next())
+    }
+
+    @Test
+    fun `la cola permite videos distintos desde la misma raiz SPA`() {
+        val v1 = VideoUrl("https://cdn/1.m3u8", StreamType.HLS, pageUrl = "https://spa.example.com/")
+        val v2 = VideoUrl("https://cdn/2.m3u8", StreamType.HLS, pageUrl = "https://spa.example.com")
+        assertEquals(1, CastQueue.add(v1))
+        assertEquals(2, CastQueue.add(v2))
+        // Igual URL de video sigue siendo duplicado
+        assertEquals(CastQueue.DUPLICATE, CastQueue.add(v2))
+    }
+
+    @Test
+    fun `la cola distingue duplicado de cola llena al superar el tope`() {
+        repeat(CastQueue.MAX_ITEMS) { idx ->
+            val v = VideoUrl("https://cdn/v$idx.m3u8", StreamType.HLS, pageUrl = "https://sitio/cap$idx")
+            assertEquals(idx + 1, CastQueue.add(v))
+        }
+        val extra = VideoUrl("https://cdn/extra.m3u8", StreamType.HLS, pageUrl = "https://sitio/extra")
+        assertEquals(CastQueue.FULL, CastQueue.add(extra))
+        assertEquals(CastQueue.DUPLICATE, CastQueue.add(VideoUrl("https://cdn/v0-bis.m3u8", StreamType.HLS, pageUrl = "https://sitio/cap0")))
     }
 
     @Test
@@ -85,5 +118,102 @@ class CastQueueAndChoiceTest {
         assertEquals("https://x/lat.m3u8", HlsPlaylist.parseMaster(master, "https://x/m.m3u8").first().audioUrl)
         assertEquals("https://x/en.m3u8", HlsPlaylist.parseMaster(master, "https://x/m.m3u8", audioKey = "en").first().audioUrl)
         assertTrue(options.audios.first { it.key == "es-419" }.label.startsWith("Español"))
+    }
+
+    @Test
+    fun `la cola persiste atomicamente sin cookies reordena con move y extrae con take`() {
+        val dir = tmp.newFolder("queue")
+        val target = File(dir, "cola.txt")
+        CastQueue.initForTest(target)
+
+        val v1 = VideoUrl(
+            url = "https://cdn/1.m3u8",
+            type = StreamType.HLS,
+            title = "Cap 1",
+            pageUrl = "https://sitio/1",
+            headers = mapOf("Referer" to "https://sitio/1", "Cookie" to "secret=1"),
+            subtitles = listOf(SubtitleTrack("https://cdn/1.vtt", "es", "Español"))
+        )
+        val v2 = VideoUrl("https://cdn/2.mp4", StreamType.MP4, title = "Cap 2", pageUrl = "https://sitio/2")
+        val v3 = VideoUrl("https://cdn/3.mpd", StreamType.DASH, title = "Cap 3", pageUrl = "https://sitio/3")
+        CastQueue.add(v1)
+        CastQueue.add(v2)
+        CastQueue.add(v3)
+        assertTrue(CastQueue.move(2, 0))
+        assertFalse(CastQueue.move(-1, 1))
+        assertEquals(listOf("Cap 3", "Cap 1", "Cap 2"), CastQueue.items.value.map { it.title })
+
+        val picked = CastQueue.take(v1.copy(headers = emptyMap()))
+        assertEquals("https://cdn/1.m3u8", picked?.url)
+        assertEquals(listOf("Cap 3", "Cap 2"), CastQueue.items.value.map { it.title })
+
+        CastQueue.flushForTest()
+        assertTrue(target.isFile)
+        val savedText = target.readText()
+        assertFalse("Nunca se guardan cookies en disco", "secret=1" in savedText)
+
+        // Agregar de nuevo v1 para probar decode completo de subtítulos e headers al recargar
+        CastQueue.add(v1)
+        CastQueue.flushForTest()
+        CastQueue.initForTest(null)
+        CastQueue.clear()
+        assertTrue(CastQueue.items.value.isEmpty())
+
+        CastQueue.initForTest(target)
+        assertEquals(listOf("Cap 3", "Cap 2", "Cap 1"), CastQueue.items.value.map { it.title })
+        val restoredV1 = CastQueue.items.value.last()
+        assertEquals("https://sitio/1", restoredV1.headers["Referer"])
+        assertNull(restoredV1.headers["Cookie"])
+        assertEquals("https://cdn/1.vtt", restoredV1.subtitles.single().url)
+    }
+
+    @Test
+    fun `prepend inserta al principio de la cola sin duplicar ni filtrar cookies`() {
+        val dir = tmp.newFolder("queue_prepend")
+        val target = File(dir, "cola_prepend.txt")
+        CastQueue.initForTest(target)
+
+        val v1 = VideoUrl("https://cdn/1.m3u8", StreamType.HLS, title = "Ep 1", pageUrl = "https://sitio/1")
+        val v2 = VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Ep 2", pageUrl = "https://sitio/2")
+        val v3 = VideoUrl(
+            url = "https://cdn/3.m3u8",
+            type = StreamType.HLS,
+            title = "Ep 3",
+            pageUrl = "https://sitio/3",
+            headers = mapOf("Referer" to "https://sitio/3", "Cookie" to "secret=2")
+        )
+        CastQueue.add(v1)
+        CastQueue.add(v2)
+        CastQueue.prepend(v3)
+        assertEquals(listOf("Ep 3", "Ep 1", "Ep 2"), CastQueue.items.value.map { it.title })
+        assertNull(CastQueue.items.value.first().headers["Cookie"])
+
+        // Prepend de uno ya existente lo mueve al principio sin duplicarlo
+        CastQueue.prepend(v2)
+        assertEquals(listOf("Ep 2", "Ep 3", "Ep 1"), CastQueue.items.value.map { it.title })
+    }
+
+    @Test
+    fun `contains detecta por url o pageUrl y moveToTop mueve sin desbordar`() {
+        val dir = tmp.newFolder("queue_ops")
+        val target = File(dir, "cola_ops.txt")
+        CastQueue.initForTest(target)
+
+        val v1 = VideoUrl("https://cdn/a.m3u8", StreamType.HLS, title = "A", pageUrl = "https://sitio/a")
+        val v2 = VideoUrl("https://cdn/b.mp4", StreamType.MP4, title = "B", pageUrl = "https://sitio/b")
+        val v3 = VideoUrl("https://cdn/c.ts", StreamType.UNKNOWN, title = "C", pageUrl = null)
+        CastQueue.add(v1)
+        CastQueue.add(v2)
+        CastQueue.add(v3)
+
+        assertTrue(CastQueue.contains(v1))
+        assertTrue(CastQueue.contains(VideoUrl("https://cdn/otra-url.m3u8", StreamType.HLS, pageUrl = "https://sitio/b")))
+        assertFalse(CastQueue.contains(VideoUrl("https://cdn/otro.mp4", StreamType.MP4, pageUrl = "https://sitio/d")))
+
+        assertFalse(CastQueue.moveToTop(0))
+        assertFalse(CastQueue.moveToTop(-1))
+        assertFalse(CastQueue.moveToTop(3))
+        assertTrue(CastQueue.moveToTop(2))
+        assertEquals(listOf("C", "A", "B"), CastQueue.items.value.map { it.title })
     }
 }

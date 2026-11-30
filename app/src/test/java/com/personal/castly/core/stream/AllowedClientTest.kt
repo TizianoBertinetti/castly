@@ -35,4 +35,11 @@ class AllowedClientTest {
         MediaStreamServer.allowedClient = "192.168.0.20"
         assertTrue(MediaStreamServer.isAllowed("10.1.0.5", isOwnAddress = true))
     }
+
+    @Test
+    fun `allowedClient normaliza prefijo ipv4 mapeado y barra inicial`() {
+        MediaStreamServer.allowedClient = "::ffff:192.168.0.20"
+        assertTrue(MediaStreamServer.isAllowed("192.168.0.20"))
+        assertTrue(MediaStreamServer.isAllowed("/192.168.0.20"))
+    }
 }

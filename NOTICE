@@ -1,0 +1,39 @@
+Castly — Avisos de licencias y componentes de terceros
+========================================================
+
+1. Código propio de Castly
+--------------------------
+Copyright (c) 2026 Tiziano Bertinetti
+
+El código fuente de este repositorio y los binarios compilados se distribuyen
+bajo la licencia MIT (véase el archivo `LICENSE` en la raíz del repositorio).
+
+2. Bibliotecas incluidas en la app
+----------------------------------
+Las siguientes dependencias de tiempo de ejecución se utilizan bajo licencia
+Apache License 2.0:
+
+- AndroidX (`core-ktx`, `activity-compose`, `webkit`, `room-runtime`, `room-ktx`)
+  — Google LLC / The Android Open Source Project (Apache-2.0)
+- Jetpack Compose (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`,
+  `material-icons-extended`, `navigation-compose`, `lifecycle-viewmodel-compose`,
+  `lifecycle-runtime-compose`) — Google LLC / AOSP (Apache-2.0)
+- KotlinX Coroutines (`kotlinx-coroutines-android`) — JetBrains (Apache-2.0)
+- AndroidX Media3 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-exoplayer-dash`,
+  `media3-datasource-okhttp`, `media3-ui`) — Google LLC / AOSP (Apache-2.0)
+- OkHttp (`com.squareup.okhttp3:okhttp`) — Square, Inc. (Apache-2.0)
+- ZXing Core (`com.google.zxing:core`), códigos QR del receptor web (Apache-2.0)
+- mpegts.js (`app/src/main/assets/web_receiver/mpegts.js`), reproductor del
+  receptor web — https://github.com/xqq/mpegts.js (Apache-2.0)
+- Íconos vectoriales de notificación (`app/src/main/res/drawable/ic_notif_*.xml`,
+  `ic_stat_castly.xml`) derivados de Material Icons — Google LLC (Apache-2.0)
+
+3. Dependencias de prueba y herramientas auxiliares (`tools/`)
+--------------------------------------------------------------
+No forman parte de los APK distribuidos al usuario final:
+
+- JUnit 4 (`junit:junit`, `testImplementation`) — Eclipse Public License 1.0
+- AndroidX Test JUnit (`androidx.test.ext:junit`, `androidTestImplementation`) — Apache-2.0
+- OkHttp MockWebServer (`com.squareup.okhttp3:mockwebserver`, `testImplementation`) — Apache-2.0
+- KotlinX Coroutines Test (`testImplementation`) — Apache-2.0
+- Flask (`tools/requirements.txt`, opcional solo para `tools/simulador_tv.py`) — BSD-3-Clause

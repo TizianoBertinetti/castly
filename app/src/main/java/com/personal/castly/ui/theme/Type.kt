@@ -20,6 +20,11 @@ val BrandTitle = TextStyle(
     letterSpacing = 2.sp
 )
 
+/** Estilo base para números tabulares en contadores, temporizadores y relojes de reproducción. */
+val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
+
+fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
+
 val Typography = Typography(
     // Título de pantalla
     titleLarge = TextStyle(
@@ -29,8 +34,16 @@ val Typography = Typography(
         lineHeight = 28.sp,
         letterSpacing = 0.sp
     ),
-    // Nombre de sitio en las cards del Home
+    // Encabezados de sección o tarjetas destacadas
     titleMedium = TextStyle(
+        fontFamily = FontFamily.Default,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.1.sp
+    ),
+    // Nombre de sitio en las cards y encabezados compactos
+    titleSmall = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,

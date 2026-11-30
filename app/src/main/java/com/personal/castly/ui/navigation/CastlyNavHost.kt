@@ -1,21 +1,36 @@
 package com.personal.castly.ui.navigation
 
+import android.widget.Toast
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.personal.castly.cast.CastManager
+import com.personal.castly.core.sniffer.StreamType
+import com.personal.castly.core.sniffer.VideoUrl
+import com.personal.castly.core.stream.LocalMediaReader
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.ui.browser.BrowserScreen
+import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.main.MainScreen
 import com.personal.castly.ui.onboarding.OnboardingScreen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** Rutas de navegación de la app */
 object Routes {
@@ -33,14 +48,21 @@ object Routes {
 /**
  * @param sharedUrl link que llegó por "Compartir" desde otra app y todavía no se abrió.
  * @param onSharedUrlOpened avisa que ya se abrió, para no reabrirlo al rotar.
+ * @param sharedVideoUri video local recibido por "Compartir" o "Abrir con" para enviarlo directo.
+ * @param onSharedVideoHandled avisa que el video compartido ya fue procesado.
  */
 @Composable
 fun CastlyNavHost(
     navController: NavHostController,
     sharedUrl: String? = null,
-    onSharedUrlOpened: () -> Unit = {}
+    onSharedUrlOpened: () -> Unit = {},
+    sharedVideoUri: String? = null,
+    onSharedVideoHandled: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val onboardingCompleted by AppSettings.onboardingCompleted.collectAsStateWithLifecycle()
+    val startDestination = remember { if (AppSettings.onboardingCompleted.value) Routes.MAIN else Routes.ONBOARDING }
+    var pendingSharedVideo by remember { mutableStateOf<VideoUrl?>(null) }
 
     // "Abrir directo en el navegador": el inicio queda debajo, así "atrás" vuelve a él.
     // rememberSaveable evita reabrirlo al rotar o al volver de segundo plano.
@@ -48,7 +70,7 @@ fun CastlyNavHost(
     LaunchedEffect(Unit) {
         if (!startupHandled) {
             startupHandled = true
-            if (sharedUrl == null && AppSettings.openBrowserOnStart.value && onboardingCompleted) {
+            if (sharedUrl == null && sharedVideoUri == null && AppSettings.openBrowserOnStart.value && onboardingCompleted) {
                 navController.navigate(Routes.browser(null))
             }
         }
@@ -64,9 +86,35 @@ fun CastlyNavHost(
         }
     }
 
+    LaunchedEffect(sharedVideoUri) {
+        val uri = sharedVideoUri ?: return@LaunchedEffect
+        onSharedVideoHandled()
+        val source = withContext(Dispatchers.IO) { LocalMediaReader.openMediaSource(context, uri) }
+        if (source == null) {
+            Toast.makeText(context, "No se pudo abrir el video compartido", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        val video = VideoUrl(
+            url = uri,
+            type = StreamType.MP4,
+            title = source.displayName ?: "Video compartido"
+        )
+        val autoDevice = if (AppSettings.castToLastTv.value) {
+            withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() }
+        } else {
+            null
+        }
+        if (autoDevice != null) {
+            CastManager.startCast(autoDevice, video)
+            Toast.makeText(context, "Enviando a ${autoDevice.friendlyName}", Toast.LENGTH_SHORT).show()
+        } else {
+            pendingSharedVideo = video
+        }
+    }
+
     NavHost(
         navController = navController,
-        startDestination = if (onboardingCompleted) Routes.MAIN else Routes.ONBOARDING
+        startDestination = startDestination
     ) {
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
@@ -74,12 +122,17 @@ fun CastlyNavHost(
                     AppSettings.setOnboardingCompleted(true)
                     navController.navigate(Routes.MAIN) {
                         popUpTo(Routes.ONBOARDING) { inclusive = true }
+                        launchSingleTop = true
                     }
                 }
             )
         }
 
-        composable(Routes.MAIN) {
+        composable(
+            route = Routes.MAIN,
+            exitTransition = { slideOutHorizontally(tween(240)) { -it / 4 } + fadeOut(tween(180)) },
+            popEnterTransition = { slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200)) }
+        ) {
             MainScreen(onOpenUrl = { url -> navController.navigate(Routes.browser(url)) })
         }
 
@@ -91,7 +144,9 @@ fun CastlyNavHost(
                     nullable = true
                     defaultValue = null
                 }
-            )
+            ),
+            enterTransition = { slideInHorizontally(tween(260)) { it / 2 } + fadeIn(tween(200)) },
+            popExitTransition = { slideOutHorizontally(tween(240)) { it / 2 } + fadeOut(tween(180)) }
         ) { backStackEntry ->
             val url = backStackEntry.arguments?.getString(Routes.BROWSER_URL_ARG)
 
@@ -100,5 +155,19 @@ fun CastlyNavHost(
                 onNavigateUp = { navController.navigateUp() }
             )
         }
+    }
+
+    pendingSharedVideo?.let { sharedVideo ->
+        CastDeviceSheet(
+            videoUrl = sharedVideo,
+            pageTitle = sharedVideo.title,
+            onDeviceSelected = { deviceId, choice ->
+                CastManager.getDevice(deviceId)?.let { device ->
+                    CastManager.startCast(device, sharedVideo, choice)
+                }
+                pendingSharedVideo = null
+            },
+            onDismiss = { pendingSharedVideo = null }
+        )
     }
 }

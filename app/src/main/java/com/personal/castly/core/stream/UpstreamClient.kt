@@ -51,13 +51,16 @@ class UpstreamClient(
         val cookies = listOfNotNull(
             headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value,
             cookieProvider(url.replaceFirst(Regex("^ws", RegexOption.IGNORE_CASE), "http"))
-        ).joinToString("; ")
+        ).filter { it.isNotBlank() }.joinToString("; ")
         if (cookies.isNotBlank()) builder.header("Cookie", cookies)
         return builder
     }
 
     /** Un playlist y la URL de la que vino de verdad (después de las redirecciones). */
     class Text(val body: String, val finalUrl: String)
+
+    /** Cuerpo crudo acotado en bytes y URL final, para respuestas donde importa detectar el charset. */
+    class Raw(val bytes: ByteArray, val finalUrl: String)
 
     /**
      * Las rutas relativas de un playlist se resuelven contra [Text.finalUrl], como hace el
@@ -69,13 +72,22 @@ class UpstreamClient(
             Text(String(readCapped(resp, MAX_TEXT_BYTES, url), Charsets.UTF_8), resp.request.url.toString())
         }
 
+    fun fetchRaw(url: String, headers: Map<String, String>, timeoutMs: Long? = null): Raw =
+        execute(url, headers, timeoutMs = timeoutMs).use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $url")
+            Raw(readCapped(resp, MAX_TEXT_BYTES, url), resp.request.url.toString())
+        }
+
     fun fetchBytes(url: String, headers: Map<String, String>, range: LongRange? = null, timeoutMs: Long? = null): ByteArray =
         execute(url, headers, range?.let { "bytes=${it.first}-${it.last}" }, timeoutMs).use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $url")
             readCapped(resp, MAX_SEGMENT_BYTES, url)
         }
 
-    private companion object {
+    internal companion object {
+        internal fun sharedOkHttpClient(): OkHttpClient = SHARED
+        internal val droppedRequestHeaders: Set<String> get() = DROPPED_HEADERS
+
         val SHARED: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)

@@ -1,6 +1,7 @@
 package com.personal.castly.core.adblocker
 
 import com.personal.castly.core.stream.lab.FixtureServer
+import com.personal.castly.data.settings.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -45,6 +46,36 @@ class AdBlockTest {
         assertTrue(check("ads.cdn.example.com"))
         assertFalse("la whitelist más específica gana", check("safe.ads.cdn.example.com"))
         assertFalse(check("notdoubleclick.net"))
+        assertFalse(
+            "a igual especificidad gana la whitelist",
+            AdBlockEngine.isBlocked("akamaized.net", setOf("akamaized.net"), setOf("akamaized.net"))
+        )
+        assertTrue(
+            "un subdominio bloqueado más específico sigue ganando",
+            AdBlockEngine.isBlocked("ads.akamaized.net", setOf("ads.akamaized.net"), setOf("akamaized.net"))
+        )
+    }
+
+    @Test
+    fun sortedDomainSetMatchesSetBehaviorAcrossPrecedenceAndEmptyCases() {
+        val empty = AdBlockEngine.SortedDomainSet.EMPTY
+        assertEquals(0, empty.size)
+        assertFalse("google.com" in empty)
+        assertFalse(AdBlockEngine.isBlocked("ads.example.com", empty, emptySet()))
+
+        val domains = listOf("ads.cdn.example.com", "doubleclick.net", "adservice.google.com", "akamaized.net")
+        val compact = AdBlockEngine.SortedDomainSet.from(domains)
+        val allowed = setOf("google.com", "example.com", "safe.ads.cdn.example.com", "akamaized.net")
+        assertEquals(domains.size, compact.size)
+
+        assertTrue(AdBlockEngine.isBlocked("doubleclick.net", compact, allowed))
+        assertTrue(AdBlockEngine.isBlocked("x.y.doubleclick.net", compact, allowed))
+        assertTrue(AdBlockEngine.isBlocked("adservice.google.com", compact, allowed))
+        assertFalse(AdBlockEngine.isBlocked("www.google.com", compact, allowed))
+        assertTrue(AdBlockEngine.isBlocked("ads.cdn.example.com", compact, allowed))
+        assertFalse(AdBlockEngine.isBlocked("safe.ads.cdn.example.com", compact, allowed))
+        assertFalse(AdBlockEngine.isBlocked("akamaized.net", compact, allowed))
+        assertFalse(AdBlockEngine.isBlocked("notdoubleclick.net", compact, allowed))
     }
 
     // ── Lista descargada ────────────────────────────────────────────────────
@@ -81,7 +112,8 @@ class AdBlockTest {
                 }
             }
             assertEquals(bigList, file.readText())
-            assertFalse(File(file.parentFile, "lista.txt.tmp").exists())
+            val leftovers = file.parentFile!!.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+            assertTrue("no deben quedar temporales: $leftovers", leftovers.isEmpty())
         }
     }
 
@@ -90,6 +122,22 @@ class AdBlockTest {
         list.download()
         file.setLastModified(System.currentTimeMillis() - RemoteBlocklist.MAX_AGE_MS - 60_000)
         assertTrue(list.isStale())
+    }
+
+    @Test
+    fun oversizedDownloadFailsKeepsPreviousCopyAndCleansTemp() {
+        val file = File(tmp.root, "adblock/lista.txt").apply { parentFile!!.mkdirs(); writeText(bigList) }
+        FixtureServer(tmp.root).use { server ->
+            server.override = { FixtureServer.Response(200, bigList.toByteArray(), "text/plain") }
+            try {
+                RemoteBlocklist(file, server.baseUrl + "lista.txt", maxDownloadBytes = 256L).download()
+                fail("debería fallar si la descarga supera maxDownloadBytes")
+            } catch (_: IOException) {
+            }
+        }
+        assertEquals(bigList, file.readText())
+        val leftovers = file.parentFile!!.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue("no deben quedar temporales: $leftovers", leftovers.isEmpty())
     }
 
     /** Contra la lista real si hay copia local (se baja en el laboratorio); mide el tiempo de carga. */
@@ -106,5 +154,38 @@ class AdBlockTest {
         listOf("google.com", "youtube.com", "cloudflare.com", "jsdelivr.net", "akamaized.net").forEach {
             assertFalse("no debería bloquear $it", AdBlockEngine.isBlocked(it, hosts, emptySet()))
         }
+    }
+
+    @Test
+    fun fqdnWithTrailingDotIsNormalizedInIsBlocked() {
+        val blocked = AdBlockEngine.SortedDomainSet.from(listOf("doubleclick.net"))
+        assertTrue(AdBlockEngine.isBlocked("doubleclick.net.", blocked, emptySet()))
+        assertTrue(AdBlockEngine.isBlocked("ads.DoubleClick.net.", blocked, emptySet()))
+        assertFalse(AdBlockEngine.isBlocked("safe.doubleclick.net.", blocked, setOf("safe.doubleclick.net")))
+    }
+
+    @Test
+    fun normalizeSiteHostAndPerSiteAdBlockPauseMatchExactAndSubdomains() {
+        assertEquals("ejemplo.com", AppSettings.normalizeSiteHost("https://www.Ejemplo.com:8443/ver/1?x=2"))
+        assertEquals("videos.example", AppSettings.normalizeSiteHost("m.videos.example/pelis"))
+        assertEquals("sub.sitio.org", AppSettings.normalizeSiteHost("SUB.SITIO.ORG."))
+        assertNull(AppSettings.normalizeSiteHost(null))
+        assertNull(AppSettings.normalizeSiteHost("   "))
+        assertNull(AppSettings.normalizeSiteHost("localhost"))
+        assertNull(AppSettings.normalizeSiteHost("con espacios"))
+
+        val paused = setOf("sitio-lento.com", "cdn.ejemplo.net")
+        assertTrue(AppSettings.isSiteAdBlockPaused("https://www.sitio-lento.com/ver/1", paused))
+        assertTrue(AppSettings.isSiteAdBlockPaused("https://player.sitio-lento.com/embed", paused))
+        assertTrue(AppSettings.isSiteAdBlockPaused("https://cdn.ejemplo.net/a", paused))
+        assertFalse(AppSettings.isSiteAdBlockPaused("https://ejemplo.net/a", paused))
+        assertFalse(AppSettings.isSiteAdBlockPaused("https://nositio-lento.com/a", paused))
+        assertFalse(AppSettings.isSiteAdBlockPaused(null, paused))
+
+        AppSettings.clearAdBlockPausedSites()
+        assertTrue(AppSettings.toggleAdBlockPausedSite("https://www.prueba.example.com/peli"))
+        assertTrue(AppSettings.isSiteAdBlockPaused("https://embed.prueba.example.com/1"))
+        assertFalse(AppSettings.toggleAdBlockPausedSite("https://embed.prueba.example.com/1"))
+        assertFalse(AppSettings.isSiteAdBlockPaused("https://www.prueba.example.com/peli"))
     }
 }

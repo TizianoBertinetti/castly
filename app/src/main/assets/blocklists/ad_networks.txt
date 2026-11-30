@@ -1,7 +1,7 @@
 # Redes de anuncios y trackers comunes en sitios de streaming.
 # Lista base incluida con la app: se bloquea el dominio y todos sus subdominios.
-# Para una cobertura mucho mayor, copiar el hosts "Unified" de StevenBlack como
-# blocklists/hosts_steven_black.txt (se carga automáticamente si existe).
+# La cobertura principal proviene de la lista remota HaGeZi Pro (descargada y actualizada
+# automáticamente en disco por RemoteBlocklist.kt).
 
 # Google Ads
 doubleclick.net

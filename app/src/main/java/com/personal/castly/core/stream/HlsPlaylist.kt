@@ -59,13 +59,19 @@ data class HlsKey(
     val iv: ByteArray?
 )
 
+data class HlsInitMap(
+    val url: String,
+    val byteRange: LongRange? = null
+)
+
 data class HlsSegment(
     val url: String,
     val durationSec: Double,
     val sequence: Long,
     val key: HlsKey?,
     val byteRange: LongRange?,
-    val discontinuity: Boolean
+    val discontinuity: Boolean,
+    val initMap: HlsInitMap? = null
 )
 
 data class HlsMediaPlaylist(
@@ -79,7 +85,7 @@ data class HlsMediaPlaylist(
     val initByteRange: LongRange? = null
 ) {
     val isLive: Boolean get() = !endList
-    val isFragmentedMp4: Boolean get() = initSegmentUrl != null
+    val isFragmentedMp4: Boolean get() = initSegmentUrl != null || segments.any { it.initMap != null }
     val totalDurationSec: Double get() = segments.sumOf { it.durationSec }
 }
 
@@ -110,9 +116,9 @@ object HlsPlaylist {
     fun parseMaster(text: String, baseUrl: String, audioKey: String? = null): List<HlsVariant> {
         val variants = mutableListOf<HlsVariant>()
         var pendingAttrs: Map<String, String>? = null
-        // Por grupo, el audio aparte que mejor nos queda (español, si hay)
+        // Por grupo, el audio que mejor nos queda (incluye pistas muxed sin URI y externas)
         val audioByGroup = parseRenditions(text, baseUrl)
-            .filter { it.type == "AUDIO" && it.url != null }
+            .filter { it.type == "AUDIO" }
             .groupBy { it.groupId }
             .mapValues { (_, renditions) ->
                 renditions.firstOrNull { audioKey != null && it.key == audioKey } ?: renditions.maxByOrNull { it.preference }!!
@@ -160,16 +166,17 @@ object HlsPlaylist {
         return castable.filter { v -> v.codecs == null || "avc" in v.codecs.lowercase() }.ifEmpty { castable }
     }
 
-    /** Qué se puede elegir en este master: calidades hasta 1080p, audios y si hay subtítulos en español. */
+    /** Qué se puede elegir en este master: calidades hasta 1080p, audios y pistas de subtítulos. */
     fun options(text: String, baseUrl: String): StreamOptions {
         val heights = castableVariants(parseMaster(text, baseUrl))
             .mapNotNull { it.height }.filter { it in 1..StreamOptions.DEFAULT_MAX_HEIGHT }.distinct().sortedDescending()
         val renditions = parseRenditions(text, baseUrl)
-        val audios = renditions.filter { it.type == "AUDIO" && it.url != null }
+        val audios = renditions.filter { it.type == "AUDIO" && it.key.isNotBlank() }
             .distinctBy { it.key }
             .map { AudioOption(it.key, it.name ?: it.language ?: "Audio") }
-        val spanishSubs = renditions.any { it.type == "SUBTITLES" && it.url != null && it.preference >= 2 }
-        return StreamOptions(heights, audios, spanishSubs)
+        val subtitleRenditions = renditions.filter { it.type == "SUBTITLES" && !it.url.isNullOrBlank() }
+        val spanishSubs = subtitleRenditions.any { it.preference >= 2 }
+        return StreamOptions(heights, audios, spanishSubs, subtitleRenditions.toSubtitleOptions())
     }
 
     private val UNCASTABLE_CODECS = listOf("av01", "vp09", "vp9", "vp8", "dvh1", "dvhe", "opus")
@@ -178,8 +185,8 @@ object HlsPlaylist {
         var targetDuration = 6.0
         var mediaSequence = 0L
         var endList = false
-        var initUrl: String? = null
-        var initRange: LongRange? = null
+        var currentMap: HlsInitMap? = null
+        var firstMap: HlsInitMap? = null
         var currentKey: HlsKey? = null
         var pendingDuration: Double? = null
         var pendingRange: LongRange? = null
@@ -199,12 +206,14 @@ object HlsPlaylist {
                     pendingDiscontinuity = true
                 line.startsWith("#EXT-X-MAP:") -> {
                     val attrs = parseAttributes(line.substringAfter(':'))
-                    initUrl = attrs["URI"]?.let { resolve(baseUrl, it) }
-                    initRange = attrs["BYTERANGE"]?.let { spec ->
-                        val length = spec.substringBefore('@').toLongOrNull() ?: return@let null
-                        val offset = spec.substringAfter('@', "0").toLongOrNull() ?: 0L
+                    val uri = attrs["URI"]?.let { resolve(baseUrl, it) }
+                    val range = attrs["BYTERANGE"]?.let { spec ->
+                        val length = spec.substringBefore('@').toLongOrNull()?.takeIf { it > 0L } ?: return@let null
+                        val offset = spec.substringAfter('@', "0").toLongOrNull()?.takeIf { it >= 0L } ?: return@let null
                         offset until offset + length
                     }
+                    currentMap = uri?.let { HlsInitMap(it, range) }
+                    if (firstMap == null && currentMap != null) firstMap = currentMap
                 }
                 line.startsWith("#EXT-X-KEY:") -> {
                     val attrs = parseAttributes(line.substringAfter(':'))
@@ -219,10 +228,14 @@ object HlsPlaylist {
                     pendingDuration = line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0
                 line.startsWith("#EXT-X-BYTERANGE:") -> {
                     val spec = line.substringAfter(':')
-                    val length = spec.substringBefore('@').toLongOrNull() ?: 0L
-                    val offset = spec.substringAfter('@', "").toLongOrNull() ?: lastRangeEnd
-                    pendingRange = offset until offset + length
-                    lastRangeEnd = offset + length
+                    val length = spec.substringBefore('@').toLongOrNull()?.takeIf { it > 0L }
+                    val offset = spec.substringAfter('@', "").toLongOrNull()?.takeIf { it >= 0L } ?: lastRangeEnd
+                    if (length != null) {
+                        pendingRange = offset until offset + length
+                        lastRangeEnd = offset + length
+                    } else {
+                        pendingRange = null
+                    }
                 }
                 line.isEmpty() || line.startsWith("#") -> Unit
                 pendingDuration != null -> {
@@ -232,7 +245,8 @@ object HlsPlaylist {
                         sequence = mediaSequence + segments.size,
                         key = currentKey,
                         byteRange = pendingRange,
-                        discontinuity = pendingDiscontinuity
+                        discontinuity = pendingDiscontinuity,
+                        initMap = currentMap
                     )
                     pendingDuration = null
                     pendingRange = null
@@ -240,7 +254,7 @@ object HlsPlaylist {
                 }
             }
         }
-        return HlsMediaPlaylist(targetDuration, mediaSequence, segments, endList, initUrl, initRange)
+        return HlsMediaPlaylist(targetDuration, mediaSequence, segments, endList, firstMap?.url, firstMap?.byteRange)
     }
 
     /** IV por defecto de AES-128: numero de secuencia big-endian en 16 bytes. */
@@ -260,8 +274,23 @@ object HlsPlaylist {
         if (ref.startsWith("http://", true) || ref.startsWith("https://", true)) ref
         else URI(base).resolve(ref.replace(" ", "%20")).toString()
 
-    private fun hexToBytes(hex: String): ByteArray {
-        val clean = hex.removePrefix("0x").removePrefix("0X").padStart(32, '0')
-        return ByteArray(clean.length / 2) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    private fun hexToBytes(hex: String): ByteArray? {
+        val raw = hex.trim().removePrefix("0x").removePrefix("0X")
+        if (raw.isEmpty() || raw.length > 32 || !raw.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return null
+        }
+        val clean = raw.padStart(32, '0')
+        return ByteArray(16) { i -> clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
     }
 }
+
+/** Convierte renditions de subtítulos (HLS o DASH) en opciones únicas ordenadas por preferencia de idioma. */
+internal fun List<HlsRendition>.toSubtitleOptions(): List<SubtitleOption> =
+    filter { !it.url.isNullOrBlank() }
+        .sortedByDescending { it.preference }
+        .distinctBy { it.url }
+        .map { r ->
+            val url = r.url!!
+            val label = r.name?.takeIf { it.isNotBlank() } ?: readableLanguageLabel(r.language) ?: "Subtítulos"
+            SubtitleOption(key = url, label = label, url = url, language = r.language)
+        }

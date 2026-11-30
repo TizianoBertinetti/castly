@@ -1,7 +1,6 @@
 package com.personal.castly.ui.theme
 
 import androidx.compose.foundation.background
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -31,7 +30,8 @@ fun Modifier.colonSplit(
 
 /**
  * Encabezado del tema actual: en Colón la diagonal rojinegra ([colonBase] es el lado oscuro);
- * en Claro y Oscuro, un fondo liso del color de la acción principal. El texto de encima va en `onPrimary`.
+ * en Claro y Oscuro, el fondo de encabezado del tema (`Castly.colors.headerBg`).
+ * El texto encima va en `Castly.colors.onHeader`.
  */
 @Composable
 fun Modifier.themedHeader(
@@ -40,4 +40,4 @@ fun Modifier.themedHeader(
     bottomSplit: Float = 0.38f
 ): Modifier =
     if (Castly.colors.hasSplitHeader) colonSplit(colonBase, ColonRed, topSplit, bottomSplit)
-    else background(MaterialTheme.colorScheme.primary)
+    else background(Castly.colors.headerBg)

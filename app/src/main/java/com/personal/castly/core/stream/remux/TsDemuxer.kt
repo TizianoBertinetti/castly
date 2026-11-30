@@ -63,10 +63,17 @@ object TsDemuxer {
             if (d.size < 9 || d[0] != 0.toByte() || d[1] != 0.toByte() || d[2] != 1.toByte()) return null
             val flags = (d[7].toInt() and 0xFF) shr 6
             val headerLength = d[8].toInt() and 0xFF
-            if (9 + headerLength > d.size || flags and 0x2 == 0) return null
+            val neededHeader = when (flags) {
+                2 -> 5
+                3 -> 10
+                else -> return null
+            }
+            if (headerLength < neededHeader || 9 + headerLength > d.size) return null
             val pts = readTs(d, 9)
             val dts = if (flags == 3) readTs(d, 14) else pts
-            val payload = d.copyOfRange(9 + headerLength, d.size)
+            val payloadStart = 9 + headerLength
+            if (payloadStart >= d.size) return null
+            val payload = d.copyOfRange(payloadStart, d.size)
             val keyframe = randomAccess || (track.kind == EsKind.VIDEO &&
                 Nal.typesAnnexB(track.streamType, payload).any { Nal.isKeyframe(track.streamType, it) }) ||
                 track.kind == EsKind.AUDIO
@@ -82,9 +89,11 @@ object TsDemuxer {
     }
 
     private fun parsePat(d: ByteArray, payload: Int, end: Int): Int? {
+        if (payload >= end) return null
         val s = payload + 1 + (d[payload].toInt() and 0xFF)
         if (s + 8 > end) return null
         val length = ((d[s + 1].toInt() and 0x0F) shl 8) or (d[s + 2].toInt() and 0xFF)
+        if (length < 9) return null
         var p = s + 8
         val last = minOf(s + 3 + length - 4, end)
         while (p + 4 <= last) {
@@ -97,9 +106,11 @@ object TsDemuxer {
     }
 
     private fun parsePmt(d: ByteArray, payload: Int, end: Int): List<Pair<Int, EsTrack>> {
+        if (payload >= end) return emptyList()
         val s = payload + 1 + (d[payload].toInt() and 0xFF)
         if (s + 12 > end || d[s] != 0x02.toByte()) return emptyList()
         val length = ((d[s + 1].toInt() and 0x0F) shl 8) or (d[s + 2].toInt() and 0xFF)
+        if (length < 9) return emptyList()
         val infoLength = ((d[s + 10].toInt() and 0x0F) shl 8) or (d[s + 11].toInt() and 0xFF)
         var p = s + 12 + infoLength
         val last = minOf(s + 3 + length - 4, end)

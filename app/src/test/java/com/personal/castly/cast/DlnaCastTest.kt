@@ -136,4 +136,40 @@ class DlnaCastTest {
             "http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_HP_HD_AAC, http-get:*:video/mpeg:*,http-get:*:application/vnd.apple.mpegurl:*,basura"
         ))
     }
+
+    @Test
+    fun autoPlayTvAfterSetUriSucceedsWithoutPlayCommand() = FakeRenderer().use { tv ->
+        tv.autoPlayOnSetUri = true
+        tv.busyPlays.set(10)
+        assertEquals(DlnaController.CastResult.Ok, cast(tv))
+        assertTrue("no manda Play si el TV ya arrancó solo", "Play" !in tv.actions())
+    }
+
+    @Test
+    fun upnpErrorParsesNamespacedAndAttributedErrorCode() {
+        val resp = DlnaController.SoapResponse(
+            500,
+            """<s:Fault><detail><u:UPnPError xmlns:u="urn:schemas-upnp-org:control-1-0"><u:errorCode xmlns:x="y"> 714 </u:errorCode></u:UPnPError></detail></s:Fault>"""
+        )
+        assertEquals(714, resp.upnpError)
+    }
+
+    @Test
+    fun unescapeXmlHandlesInvalidCodePointsSafely() {
+        assertEquals("A &#99999999; &#x110000;", DlnaController.unescapeXml("&#X41; &#99999999; &#x110000;"))
+    }
+
+    @Test
+    fun escapeXmlStripsIllegalControlCharactersButPreservesWhitespace() {
+        assertEquals("Hola\tMundo\r\nOK", DlnaController.escapeXml("Hola\u0000\tMundo\u0007\r\n\u001FOK\uFFFF"))
+    }
+
+    @Test
+    fun parseUpnpTimeOrNullDistinguishesMissingFromZero() {
+        assertEquals(null, DlnaController.parseUpnpTimeOrNull("NOT_IMPLEMENTED"))
+        assertEquals(null, DlnaController.parseUpnpTimeOrNull(""))
+        assertEquals(null, DlnaController.parseUpnpTimeOrNull(null))
+        assertEquals(0L, DlnaController.parseUpnpTimeOrNull("0:00:00"))
+        assertEquals(65_000L, DlnaController.parseUpnpTimeOrNull("0:01:05"))
+    }
 }

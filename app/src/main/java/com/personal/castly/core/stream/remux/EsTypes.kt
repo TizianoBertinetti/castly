@@ -62,10 +62,11 @@ internal object Nal {
     fun isKeyframe(streamType: Int, type: Int) = if (streamType == EsTrack.STREAM_HEVC) type in 16..21 else type == 5
 
     /** Tipos de NAL de un cuadro en Annex B (busca los códigos de inicio 00 00 01). */
-    fun typesAnnexB(streamType: Int, data: ByteArray, limit: Int = 8): List<Int> {
+    fun typesAnnexB(streamType: Int, data: ByteArray, length: Int = data.size, limit: Int = 8): List<Int> {
+        val end = length.coerceIn(0, data.size)
         val types = ArrayList<Int>()
         var i = 0
-        while (i + 3 < data.size && types.size < limit) {
+        while (i + 3 < end && types.size < limit) {
             if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) {
                 types += type(streamType, data[i + 3].toInt() and 0xFF)
                 i += 3

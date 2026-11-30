@@ -49,6 +49,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun updateFavorite(existing: FavoriteEntity, title: String, url: String, category: FavoriteCategory) {
+        viewModelScope.launch {
+            repository.updateFavorite(existing, title, url, category)
+        }
+    }
+
     fun deleteFavorite(id: String) {
         viewModelScope.launch {
             repository.deleteFavorite(id)

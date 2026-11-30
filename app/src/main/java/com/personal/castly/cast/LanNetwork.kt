@@ -35,7 +35,9 @@ object LanNetwork {
             @Suppress("DEPRECATION") // getAllNetworks: la alternativa (callbacks) es asíncrona
             cm.allNetworks.firstOrNull { network ->
                 val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             }
         } catch (e: RuntimeException) {
             Log.w(TAG, "No se pudo averiguar la red Wi-Fi: ${e.message}")
@@ -62,16 +64,14 @@ object LanNetwork {
     }
 
     /** La interfaz del Wi-Fi (para el multicast), o la primera wlan levantada. */
-    fun networkInterface(): NetworkInterface? {
-        val name = current()?.let { connectivity?.getLinkProperties(it)?.interfaceName }
-        return try {
-            name?.let { NetworkInterface.getByName(it) }
-                ?: NetworkInterface.getNetworkInterfaces()?.toList()?.firstOrNull {
-                    it.isUp && !it.isLoopback && it.supportsMulticast() && it.name.startsWith("wlan")
-                }
-        } catch (e: Exception) {
-            null
-        }
+    fun networkInterface(): NetworkInterface? = try {
+        val name = runCatching { current()?.let { connectivity?.getLinkProperties(it)?.interfaceName } }.getOrNull()
+        name?.let { NetworkInterface.getByName(it) }
+            ?: NetworkInterface.getNetworkInterfaces()?.toList()?.firstOrNull {
+                it.isUp && !it.isLoopback && it.supportsMulticast() && it.name.startsWith("wlan")
+            }
+    } catch (e: Exception) {
+        null
     }
 
     fun openConnection(url: String): HttpURLConnection {

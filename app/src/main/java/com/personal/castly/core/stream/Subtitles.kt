@@ -1,5 +1,9 @@
 package com.personal.castly.core.stream
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
 /**
@@ -11,27 +15,83 @@ object Subtitles {
 
     data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
-    /** Subtítulos listos para servir, de dónde salieron (para el informe) y en qué idioma. */
-    class Track(val cues: List<Cue>, val source: String, val language: String?) {
+    /** Subtítulos listos para servir, de dónde salieron (para el informe), idioma y desfase opcional. */
+    class Track(
+        val cues: List<Cue>,
+        val source: String,
+        val language: String?,
+        val shiftMs: Long = 0L
+    ) {
+        fun withShift(shiftMs: Long): Track = Track(cues, source, language, shiftMs)
+
         /**
-         * El .srt corrido [offsetMs]: en HLS cada salto arma un stream nuevo y el TV cuenta desde 0.
-         * Los cues que ya pasaron se descartan.
+         * El .srt corrido [shiftMs] - [offsetMs]: en HLS cada salto arma un stream nuevo y el TV
+         * cuenta desde 0; [shiftMs] permite adelantar o atrasar respecto al audio. Los cues que ya
+         * pasaron se descartan.
          */
-        fun toSrt(offsetMs: Long = 0): String = buildString {
+        fun toSrt(offsetMs: Long = 0): String = formatCues(offsetMs, vtt = false)
+
+        /** Salida WebVTT para navegadores HTML5 (`<track>`). Aplica el mismo desfase que [toSrt]. */
+        fun toVtt(offsetMs: Long = 0): String = formatCues(offsetMs, vtt = true)
+
+        private fun formatCues(offsetMs: Long, vtt: Boolean): String = buildString {
+            if (vtt) append("WEBVTT\r\n\r\n")
             var n = 1
             for (cue in cues) {
-                val start = cue.startMs - offsetMs
-                val end = cue.endMs - offsetMs
+                val start = cue.startMs + shiftMs - offsetMs
+                val end = cue.endMs + shiftMs - offsetMs
                 if (end <= 0) continue
-                append(n++).append("\r\n")
-                append(clock(start.coerceAtLeast(0))).append(" --> ").append(clock(end)).append("\r\n")
-                append(cue.text.replace("\n", "\r\n")).append("\r\n\r\n")
+                val cleaned = cue.text.replace("\r\n", "\n").replace('\r', '\n')
+                    .lines().filter { it.isNotBlank() }.joinToString("\r\n")
+                val safeText = if (vtt) cleaned.replace("-->", "->") else cleaned
+                if (safeText.isEmpty()) continue
+                if (!vtt) append(n++).append("\r\n")
+                val formatter = if (vtt) ::clockVtt else ::clock
+                append(formatter(start.coerceAtLeast(0))).append(" --> ").append(formatter(end)).append("\r\n")
+                append(safeText).append("\r\n\r\n")
             }
         }
     }
 
+    const val MIN_OFFSET_MS = -30_000L
+    const val MAX_OFFSET_MS = 30_000L
+
+    fun formatOffset(offsetMs: Long): String {
+        if (offsetMs == 0L) return "0.0s"
+        val tenths = (kotlin.math.abs(offsetMs) + 50L) / 100L
+        val sign = if (offsetMs > 0) "+" else "-"
+        return String.format(Locale.ROOT, "%s%d.%ds", sign, tenths / 10L, tenths % 10L)
+    }
+
+    private val WINDOWS_1252: Charset = Charset.forName("windows-1252")
     private val TIMING = Regex("""((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})""")
-    private val TAGS = Regex("""</?(?:c|v|i|b|u|ruby|rt|lang|font)(?:[.\s][^>]*)?>|<\d{1,2}:\d{2}[^>]*>""")
+    private val LINE_BREAK = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val TAGS = Regex(
+        """</?(?:c|v|i|b|u|ruby|rt|lang|font)(?:[.\s][^>]*)?>|<\d{1,2}:\d{2}[^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Decodifica UTF-8 (con o sin BOM), UTF-16 con BOM o Windows-1252 cuando viene un SRT latino sin UTF-8. */
+    fun decodeBytes(bytes: ByteArray): String {
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+        }
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, WINDOWS_1252)
+        }
+    }
 
     /** WebVTT o SRT (se reconocen por las líneas de tiempo, no por la extensión). */
     fun parse(text: String): List<Cue> {
@@ -39,6 +99,12 @@ object Subtitles {
         val lines = text.replace("\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n').split('\n')
         var i = 0
         while (i < lines.size) {
+            val trimmed = lines[i].trim()
+            if (isMetadataBlock(trimmed)) {
+                i++
+                while (i < lines.size && lines[i].isNotBlank()) i++
+                continue
+            }
             val match = TIMING.find(lines[i])
             if (match == null) { i++; continue }
             val start = parseClock(match.groupValues[1])
@@ -50,18 +116,32 @@ object Subtitles {
                 body.append(cleanLine(lines[i]))
                 i++
             }
-            val content = body.toString().trim()
+            val content = body.toString().lines().map { it.trimEnd() }.filter { it.isNotBlank() }.joinToString("\n").trim()
             if (start != null && end != null && end > start && content.isNotEmpty()) cues += Cue(start, end, content)
         }
         return cues
     }
+
+    private fun isMetadataBlock(trimmed: String): Boolean =
+        trimmed == "NOTE" || trimmed.startsWith("NOTE ") || trimmed.startsWith("NOTE\t") ||
+            trimmed == "STYLE" || trimmed.startsWith("STYLE ") || trimmed.startsWith("STYLE\t") ||
+            trimmed == "REGION" || trimmed.startsWith("REGION ") || trimmed.startsWith("REGION\t")
 
     /** Une los cues de varios pedazos (los de HLS se repiten entre segmentos). */
     fun merge(parts: List<List<Cue>>): List<Cue> =
         parts.flatten().distinctBy { Triple(it.startMs, it.endMs, it.text) }.sortedBy { it.startMs }
 
     private fun cleanLine(line: String): String =
-        line.replace(TAGS, "").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").trimEnd()
+        line.replace(LINE_BREAK, "\n")
+            .replace(TAGS, "")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&#39;", "'")
+            .trimEnd()
 
     private fun parseClock(value: String): Long? {
         val parts = value.replace(',', '.').split(':')
@@ -75,5 +155,9 @@ object Subtitles {
 
     private fun clock(ms: Long): String = String.format(
         Locale.ROOT, "%02d:%02d:%02d,%03d", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000
+    )
+
+    private fun clockVtt(ms: Long): String = String.format(
+        Locale.ROOT, "%02d:%02d:%02d.%03d", ms / 3_600_000, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000
     )
 }

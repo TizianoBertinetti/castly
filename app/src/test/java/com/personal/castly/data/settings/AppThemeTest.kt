@@ -27,6 +27,6 @@ class AppThemeTest {
 
     @Test
     fun displayNamesAreTheOnesInSettings() {
-        assertEquals(listOf("Colón de Santa Fe", "Claro", "Oscuro"), AppTheme.entries.map { it.displayName })
+        assertEquals(listOf("Claro", "Oscuro", "Sistema"), AppTheme.choices.map { it.displayName })
     }
 }

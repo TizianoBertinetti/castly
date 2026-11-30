@@ -13,6 +13,9 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorites ORDER BY sortOrder ASC, title ASC")
     fun observeAll(): Flow<List<FavoriteEntity>>
 
+    @Query("SELECT * FROM favorites")
+    suspend fun getAll(): List<FavoriteEntity>
+
     @Query("SELECT * FROM favorites WHERE category = :category ORDER BY sortOrder ASC")
     fun observeByCategory(category: FavoriteCategory): Flow<List<FavoriteEntity>>
 
@@ -31,6 +34,6 @@ interface FavoriteDao {
     @Query("DELETE FROM favorites WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("DELETE FROM favorites WHERE url = :url")
-    suspend fun deleteByUrl(url: String)
+    @Query("DELETE FROM favorites WHERE rtrim(url, '/') = :normalizedUrl")
+    suspend fun deleteByUrl(normalizedUrl: String)
 }

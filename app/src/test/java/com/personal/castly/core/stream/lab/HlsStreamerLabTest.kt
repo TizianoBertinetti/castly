@@ -366,6 +366,66 @@ class HlsStreamerLabTest {
         assertClean(j, jumped)
     }
 
+    /** Manifiesto MPEG-DASH (.mpd) SegmentBase + sidx con video y audio separados remuxados a TS. */
+    @Test
+    fun dashMpdSegmentBaseVideoPlusAudioAndSeek() = withServer { server ->
+        val (video, audio) = HlsFixtures.dashParts
+        val mpd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT12S">
+              <Period duration="PT12S">
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <Representation id="v180" bandwidth="1500000" width="320" height="180" codecs="avc1.640015">
+                    <BaseURL>${server.baseUrl}${video.file}</BaseURL>
+                    <SegmentBase indexRange="${video.index.first}-${video.index.last}">
+                      <Initialization range="${video.init.first}-${video.init.last}"/>
+                    </SegmentBase>
+                  </Representation>
+                </AdaptationSet>
+                <AdaptationSet contentType="audio" mimeType="audio/mp4" lang="es">
+                  <Label>Español</Label>
+                  <Representation id="a64" bandwidth="64000" codecs="mp4a.40.2">
+                    <BaseURL>${server.baseUrl}${audio.file}</BaseURL>
+                    <SegmentBase indexRange="${audio.index.first}-${audio.index.last}">
+                      <Initialization range="${audio.init.first}-${audio.init.last}"/>
+                    </SegmentBase>
+                  </Representation>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        server.override = { p ->
+            if (p == "manifest.mpd") FixtureServer.Response(200, mpd.toByteArray(), "application/dash+xml")
+            else null
+        }
+
+        val mpdUrl = server.baseUrl + "manifest.mpd"
+        val options = streamer.options(mpdUrl, emptyMap())
+        assertEquals(listOf(180), options.heights)
+
+        val prepared = streamer.prepareDash(mpdUrl, emptyMap())
+        assertTrue(prepared.outputsTs)
+        assertTrue(prepared.playlist.segments.size >= 5)
+
+        fun stream(startSec: Double, name: String): File {
+            val out = ByteArrayOutputStream()
+            streamer.streamTo(prepared, emptyMap(), out, AtomicBoolean(false), startSec)
+            return File(outDir, name).apply { writeBytes(out.toByteArray()) }
+        }
+        val full = stream(0.0, "dash-mpd.ts")
+        val r = checkTs(full)
+        assertTrue(r.hasVideo && r.hasAudio)
+        assertTrue("duración ${r.durationSec}", r.durationSec > 11.5)
+        assertInSync(r)
+        assertClean(r, full)
+
+        val jumped = stream(7.0, "dash-mpd-salto.ts")
+        val j = checkTs(jumped)
+        assertEquals(6.0, j.startSec("video")!! - r.startSec("video")!!, 0.1)
+        assertInSync(j)
+        assertClean(j, jumped)
+    }
+
     @Test
     fun sampleAesFailsClearly() = withServer { server ->
         // Lo correcto es que prepare() falle (y la app avise) en vez de mandar un stream vacío
