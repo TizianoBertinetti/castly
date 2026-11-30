@@ -1,0 +1,42 @@
+# Gradle / Android Studio
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+
+# Volcados de memoria y logs
+*.hprof
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Capturas del TV virtual (se regeneran en cada prueba)
+tools/virtual_tv_captures/
+tools/stream_captures/
+
+# Capturas de espionaje de TVs reales (rutas y datos locales)
+tools/spy_captures/
+
+# Basura que no se versiona (limpieza del 20/10/2026)
+*.rar
+_archive/
+.agents/
+backups/
+
+# Python
+.venv/
+.pytest_cache/
+
+# Firma del release (nunca al repo)
+keystore.properties
+*.jks
+*.keystore

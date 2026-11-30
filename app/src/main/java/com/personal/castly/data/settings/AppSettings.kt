@@ -1,0 +1,183 @@
+package com.personal.castly.data.settings
+
+import com.personal.castly.BuildConfig
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Buscador del navegador: define la página de inicio y adónde van las búsquedas de la barra. */
+enum class SearchEngine(val displayName: String, val homeUrl: String, private val queryUrl: String) {
+    GOOGLE("Google", "https://www.google.com", "https://www.google.com/search?q="),
+    DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com", "https://duckduckgo.com/?q="),
+    BING("Bing", "https://www.bing.com", "https://www.bing.com/search?q=");
+
+    fun searchUrl(query: String): String = queryUrl + java.net.URLEncoder.encode(query, Charsets.UTF_8.name())
+}
+
+/** Tema visual de la app. [COLON] es el rojinegro de las primeras versiones: queda en el código pero no se ofrece. */
+enum class AppTheme(val displayName: String) {
+    COLON("Colón de Santa Fe"),
+    LIGHT("Claro"),
+    DARK("Oscuro");
+
+    companion object {
+        val DEFAULT: AppTheme get() = LIGHT
+
+        /** Los que se pueden elegir: el de Colón (nombre y colores de un club) no. */
+        val choices: List<AppTheme> get() = entries - COLON
+
+        /** Valor guardado -> tema; cualquier cosa desconocida (o el de Colón) cae en [DEFAULT]. */
+        fun fromStored(name: String?): AppTheme = choices.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+/**
+ * Ajustes de la app (SharedPreferences). Se inicializa en CastlyApp; cada ajuste se expone
+ * como StateFlow para que la UI y el navegador reaccionen al cambio sin reiniciar.
+ */
+object AppSettings {
+
+    private const val PREFS = "castly_settings"
+    private const val KEY_OPEN_BROWSER = "open_browser_on_start"
+    private const val KEY_SEARCH_ENGINE = "search_engine"
+    private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_DIAGNOSTICS = "diagnostics_mode"
+    private const val KEY_APP_THEME = "app_theme"
+    private const val KEY_KNOWN_TVS = "known_tv_locations"
+    private const val KEY_SUBTITLES = "send_subtitles"
+    private const val KEY_LAST_TV_DIRECT = "cast_to_last_tv"
+    private const val KEY_QUALITY_PREFIX = "quality_for_"
+    private const val KEY_AUDIO = "audio_key"
+    private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val MAX_KNOWN_TVS = 5
+
+    private lateinit var prefs: SharedPreferences
+
+    private val _openBrowserOnStart = MutableStateFlow(false)
+    val openBrowserOnStart: StateFlow<Boolean> = _openBrowserOnStart.asStateFlow()
+
+    private val _searchEngine = MutableStateFlow(SearchEngine.GOOGLE)
+    val searchEngine: StateFlow<SearchEngine> = _searchEngine.asStateFlow()
+
+    private val _adBlockEnabled = MutableStateFlow(true)
+    val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
+
+    private val _diagnosticsMode = MutableStateFlow(false)
+    /** Muestra en el navegador el registro de pedidos de la página (para sitios que no levantan el video). */
+    val diagnosticsMode: StateFlow<Boolean> = _diagnosticsMode.asStateFlow()
+
+    private val _appTheme = MutableStateFlow(AppTheme.DEFAULT)
+    /** Tema visual elegido; la UI lo observa y cambia al instante. */
+    val appTheme: StateFlow<AppTheme> = _appTheme.asStateFlow()
+
+    private val _subtitlesEnabled = MutableStateFlow(true)
+    /** Mandar al TV los subtítulos en español cuando el video no está en español. */
+    val subtitlesEnabled: StateFlow<Boolean> = _subtitlesEnabled.asStateFlow()
+
+    private val _castToLastTv = MutableStateFlow(true)
+    /** El botón de enviar manda directo a la última TV usada si está prendida (sin elegir de la lista). */
+    val castToLastTv: StateFlow<Boolean> = _castToLastTv.asStateFlow()
+
+    private val _onboardingCompleted = MutableStateFlow(false)
+    /** Si el usuario ya completó o salteó el onboarding de primer uso. */
+    val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
+
+    fun init(context: Context) {
+        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        _openBrowserOnStart.value = prefs.getBoolean(KEY_OPEN_BROWSER, false)
+        _searchEngine.value = prefs.getString(KEY_SEARCH_ENGINE, null)
+            ?.let { name -> SearchEngine.entries.firstOrNull { it.name == name } }
+            ?: SearchEngine.GOOGLE
+        _adBlockEnabled.value = prefs.getBoolean(KEY_ADBLOCK, true)
+        _diagnosticsMode.value = prefs.getBoolean(KEY_DIAGNOSTICS, false)
+        _appTheme.value = AppTheme.fromStored(prefs.getString(KEY_APP_THEME, null))
+        _subtitlesEnabled.value = prefs.getBoolean(KEY_SUBTITLES, true)
+        _castToLastTv.value = prefs.getBoolean(KEY_LAST_TV_DIRECT, true)
+        _onboardingCompleted.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+    }
+
+    fun setSubtitlesEnabled(value: Boolean) {
+        _subtitlesEnabled.value = value
+        prefs.edit().putBoolean(KEY_SUBTITLES, value).apply()
+    }
+
+    /**
+     * Calidad máxima elegida para cada TV (el 43" con Wi-Fi flojo puede quedar en 720p y el de 55"
+     * en automático). null = automático.
+     */
+    fun qualityFor(tvLocation: String?): Int? =
+        tvLocation?.let { prefs.getInt(KEY_QUALITY_PREFIX + it.hashCode(), 0) }?.takeIf { it > 0 }
+
+    fun setQualityFor(tvLocation: String, maxHeight: Int?) {
+        prefs.edit().putInt(KEY_QUALITY_PREFIX + tvLocation.hashCode(), maxHeight ?: 0).apply()
+    }
+
+    /** Idioma de audio elegido la última vez (vale para todos los videos); null = automático. */
+    fun audioKey(): String? = prefs.getString(KEY_AUDIO, null)
+
+    fun setAudioKey(key: String?) {
+        prefs.edit().putString(KEY_AUDIO, key).apply()
+    }
+
+    fun setCastToLastTv(value: Boolean) {
+        _castToLastTv.value = value
+        prefs.edit().putBoolean(KEY_LAST_TV_DIRECT, value).apply()
+    }
+
+    fun setAppTheme(value: AppTheme) {
+        _appTheme.value = value
+        prefs.edit().putString(KEY_APP_THEME, value.name).apply()
+    }
+
+    fun setOnboardingCompleted(value: Boolean = true) {
+        _onboardingCompleted.value = value
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
+        }
+    }
+
+    fun setOpenBrowserOnStart(value: Boolean) {
+        _openBrowserOnStart.value = value
+        prefs.edit().putBoolean(KEY_OPEN_BROWSER, value).apply()
+    }
+
+    fun setSearchEngine(value: SearchEngine) {
+        _searchEngine.value = value
+        prefs.edit().putString(KEY_SEARCH_ENGINE, value.name).apply()
+    }
+
+    fun setAdBlockEnabled(value: Boolean) {
+        _adBlockEnabled.value = value
+        prefs.edit().putBoolean(KEY_ADBLOCK, value).apply()
+    }
+
+    fun setDiagnosticsMode(value: Boolean) {
+        _diagnosticsMode.value = value
+        prefs.edit().putBoolean(KEY_DIAGNOSTICS, value).apply()
+    }
+
+    /** Descripciones UPnP de los últimos TVs usados (el más reciente primero), para encontrarlos sin multicast. */
+    fun knownTvLocations(): List<String> =
+        prefs.getString(KEY_KNOWN_TVS, null)?.lines()?.filter { it.isNotBlank() }.orEmpty()
+
+    fun rememberTv(location: String) {
+        val updated = (listOf(location) + knownTvLocations().filter { it != location }).take(MAX_KNOWN_TVS)
+        prefs.edit().putString(KEY_KNOWN_TVS, updated.joinToString("\n")).apply()
+    }
+
+    /**
+     * Convierte lo que el usuario escribió en la barra en una URL: si parece una dirección la abre,
+     * si no, la busca con el buscador elegido.
+     */
+    fun resolveInput(input: String): String? {
+        val query = input.trim()
+        if (query.isEmpty()) return null
+        return when {
+            query.startsWith("http://", ignoreCase = true) || query.startsWith("https://", ignoreCase = true) -> query
+            query.contains('.') && !query.contains(' ') -> "https://$query"
+            else -> _searchEngine.value.searchUrl(query)
+        }
+    }
+}

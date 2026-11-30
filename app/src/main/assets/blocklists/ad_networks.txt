@@ -1,0 +1,58 @@
+# Redes de anuncios y trackers comunes en sitios de streaming.
+# Lista base incluida con la app: se bloquea el dominio y todos sus subdominios.
+# Para una cobertura mucho mayor, copiar el hosts "Unified" de StevenBlack como
+# blocklists/hosts_steven_black.txt (se carga automáticamente si existe).
+
+# Google Ads
+doubleclick.net
+googlesyndication.com
+googleadservices.com
+adservice.google.com
+pagead2.googlesyndication.com
+
+# Pop-unders / push / redirecciones (lo más agresivo de la publicidad)
+popads.net
+popcash.net
+propellerads.com
+propellerclick.com
+onclickads.net
+onclkds.com
+adsterra.com
+highperformanceformat.com
+profitabledisplaynetwork.com
+hilltopads.net
+hilltopads.com
+clickadu.com
+adcash.com
+ad-maven.com
+popmyads.com
+yllix.com
+exoclick.com
+exosrv.com
+exdynsrv.com
+realsrv.com
+juicyads.com
+trafficjunky.net
+trafficstars.com
+tsyndicate.com
+a-ads.com
+
+# Native ads / recomendadores
+mgid.com
+adskeeper.com
+adskeeper.co.uk
+taboola.com
+outbrain.com
+revcontent.com
+
+# Exchanges y trackers
+adnxs.com
+criteo.com
+criteo.net
+rubiconproject.com
+pubmatic.com
+openx.net
+amazon-adsystem.com
+scorecardresearch.com
+quantserve.com
+zedo.com

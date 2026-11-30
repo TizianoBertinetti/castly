@@ -1,0 +1,86 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Sniffer test</title>
+<script>
+window.__calls = [];
+window.AndroidBridge = {
+  onVideoDetected: (u, f) => __calls.push(["video", u]),
+  onHlsDetected: (u, f) => __calls.push(["hls", u]),
+  onMediaSource: (u, f) => __calls.push(["media", u]),
+  onAudioSource: (u, f) => __calls.push(["audio", u]),
+};
+</script>
+<script src="video_sniffer.js"></script>
+</head><body><audio src="/musica/fondo.mp4" preload="none"></audio><pre id="out">corriendo…</pre>
+<script>
+function xhr(url, type) {
+  return new Promise(res => { const x = new XMLHttpRequest(); x.open("GET", url); if (type) x.responseType = type;
+    x.onload = () => res(x); x.send(); });
+}
+(async () => {
+  const r = {};
+  const t = await (await fetch("/disfrazado.txt")).text();
+  r.pageStillReadsBody = t.startsWith("#EXTM3U");
+  await fetch("/stream.png");
+  await xhr("/api/playlist", "arraybuffer");
+  await xhr("/estilos.css");
+  await fetch("/seg.ts");
+  await xhr("/seg.ts", "arraybuffer");
+  await fetch("/data.json");
+  await fetch("/normal.m3u8");
+  await fetch("/pagina.html");
+  // Pedidos con un video en el query que no son el video (ping de JW Player, página del player)
+  await fetch("/ping.gif?e=err&mu=" + encodeURIComponent("https://cdn.example.com/espn/manifest.mpd"));
+  await fetch("/player-m3u8.html?url=" + encodeURIComponent("https://cdn.example.com/espn.m3u8"));
+
+  // src de <video> sin extensión (pelisserieshoy "Player+": /p.php?v=… -> 302 -> MP4)
+  const v = document.createElement("video");
+  document.body.appendChild(v);
+  v.src = "/p.php?v=abc";
+  const a = document.createElement("audio");
+  a.src = "/sonido.php?id=1";            // audio: se avisa como audio, nunca como video
+  // Música de fondo de AngulismoTV: new Audio y después src = "/music/song33.mp4"
+  const musica = new Audio();
+  musica.src = "/music/song33.mp4";
+  const musica2 = new Audio("/music/song11.mp4");
+  await fetch("/music/song11.mp4");       // pedido del mismo archivo: ya se sabe que es audio
+  const a3 = document.createElement("audio");
+  const s3 = document.createElement("source");
+  s3.src = "/music/song30.mp4";          // suelto: por patrón parece video...
+  a3.appendChild(s3);                    // ...hasta que el observer lo ve adentro de un <audio>
+  document.body.appendChild(a3);
+  const v2 = document.createElement("video");
+  const s = document.createElement("source");
+  s.src = "/q.php?id=2";                 // todavía fuera de un <video>: lo ve el observer al agregarlo
+  v2.appendChild(s);
+  document.body.appendChild(v2);
+  const v3 = document.createElement("video");
+  document.body.appendChild(v3);
+  v3.setAttribute("SRC", "/r.php?id=3");
+  // Setter de un iframe limpio: no pasa por los ganchos, lo ve el observer por el atributo
+  const clean = document.createElement("iframe");
+  document.body.appendChild(clean);
+  const v4 = document.createElement("video");
+  document.body.appendChild(v4);
+  Object.getOwnPropertyDescriptor(clean.contentWindow.HTMLMediaElement.prototype, "src").set.call(v4, "/t.php?id=4");
+  const v5 = document.createElement("video");
+  document.body.appendChild(v5);
+  v5.src = "blob:" + location.origin + "/x";  // MSE: no se reporta
+  v.src = "";                                 // limpiar el src tampoco
+  await new Promise(s => setTimeout(s, 500));
+  r.mediaSrcStillWorks = v3.getAttribute("src") === "/r.php?id=3" && v4.src.endsWith("/t.php?id=4");
+  r.audioStillWorks = musica instanceof HTMLAudioElement && musica2 instanceof Audio &&
+    musica2.src.endsWith("/music/song11.mp4") && musica.src.endsWith("/music/song33.mp4");
+  r.audioToString = Audio.toString();
+  r.audioName = Audio.name;
+  r.srcSetterToString = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src").set.toString();
+  r.fetchToString = fetch.toString();
+  r.protoToStringFetch = Function.prototype.toString.call(window.fetch);
+  r.xhrOpenToString = XMLHttpRequest.prototype.open.toString();
+  r.setAttrToString = Element.prototype.setAttribute.toString();
+  r.toStringToString = Function.prototype.toString.toString();
+  r.fetchName = fetch.name;
+  r.flagEnumerable = Object.keys(window).includes("__castlySnifferActive");
+  r.calls = __calls.map(c => c[0] + " " + c[1].replace(location.origin, ""));
+  window.__results = r;
+  document.getElementById("out").textContent = JSON.stringify(r, null, 2);
+})();
+</script></body></html>
