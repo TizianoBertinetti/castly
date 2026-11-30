@@ -101,4 +101,62 @@ class TsContinuityTest {
         assertEquals(7, out[3 + 3].toInt() and 0x0F)
         assertEquals(8, out[3 + 188 + 3].toInt() and 0x0F)
     }
+
+    @Test
+    fun thirtyThreeBitWrapMaintainsContinuityAndTracking() {
+        val wrap = (1L shl 33) - 1L
+        val ts = TsContinuity()
+        val seg1 = ts.process(segment(packet(video, 0, wrap - 6_000), packet(video, 1, wrap - 3_000)), false)
+        assertEquals(wrap - 6_000, pts(seg1, 0))
+
+        // Cruza el reinicio de 33 bits sin salto espurio
+        val seg2 = ts.process(segment(packet(video, 0, 0L), packet(video, 1, 3_000L)), false)
+        assertEquals(0L, pts(seg2, 0))
+        assertEquals(3_000L, pts(seg2, 1))
+
+        // Una discontinuidad después del wrap sigue el avance real (> 3_000L), no quedó congelada antes del wrap
+        val seg3 = ts.process(segment(packet(video, 0, 0L)), true)
+        val shifted = pts(seg3, 0)
+        assertTrue("debería continuar tras el 3_000 ($shifted)", shifted in 4_000L..10_000L)
+    }
+
+    @Test
+    fun splitPesHeaderNearPacketEndDoesNotCorruptNextPacket() {
+        // Campo de adaptación largo (173 bytes) deja solo 10 bytes antes del fin del paquete 0 (offset 178..187)
+        val p0 = ByteArray(188) { 0xFF.toByte() }
+        p0[0] = 0x47
+        p0[1] = (0x40 or (video shr 8)).toByte()
+        p0[2] = (video and 0xFF).toByte()
+        p0[3] = 0x30.toByte() // afc=3 (adaptation + payload)
+        p0[4] = 173.toByte()
+        p0[5] = 0x00 // sin PCR
+        val pes = 178
+        p0[pes] = 0; p0[pes + 1] = 0; p0[pes + 2] = 1
+        p0[pes + 3] = 0xE0.toByte()
+        p0[pes + 6] = 0x80.toByte()
+        p0[pes + 7] = 0x80.toByte() // flags=2 (PTS)
+        p0[pes + 8] = 5
+        p0[pes + 9] = 0x21
+
+        val p1 = packet(video, 1, 90_000)
+        val p1Before = p1.copyOfRange(0, 12)
+        val ts = TsContinuity()
+        val out = ts.process(segment(p0, p1), false)
+        for (k in p1Before.indices) {
+            if (k == 3) continue // solo el CC se renumera
+            assertEquals("byte $k del siguiente paquete", p1Before[k], out[188 + k])
+        }
+    }
+
+    @Test
+    fun resyncsBeforeReadingFirstTimestampWithLeadingGarbage() {
+        val ts = TsContinuity()
+        // Dos segmentos continuos seguidos por un salto después de 3 bytes de basura previa al primer 0x47
+        ts.process(segment(packet(video, 0, 900_000), packet(video, 1, 903_000)), false)
+        val corrupted = byteArrayOf(0x12, 0x34, 0x56) + segment(packet(video, 0, 100), packet(video, 1, 3_100))
+        val out = ts.process(corrupted, false)
+        // Si firstTime hubiera empezado mal, no detectaba el salto atrás a 100 y dejaba pts=100
+        val shifted = TsContinuity.readTs(out, 3 + 13)
+        assertTrue("debería detectar discontinuity tras basura previa ($shifted)", shifted > 903_000L)
+    }
 }

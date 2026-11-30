@@ -1,67 +1,119 @@
 package com.personal.castly.ui.settings
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.format.DateUtils
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
-import androidx.compose.runtime.rememberCoroutineScope
-import com.personal.castly.BuildConfig
-import com.personal.castly.cast.CastManager
-import com.personal.castly.core.adblocker.AdBlockEngine
-import com.personal.castly.data.history.CastHistory
-import com.personal.castly.ui.cast.shareReport
-import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RemoveModerator
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.castly.BuildConfig
+import com.personal.castly.cast.CastManager
+import com.personal.castly.core.adblocker.AdBlockEngine
+import com.personal.castly.data.history.CastHistory
+import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.data.settings.AppTheme
 import com.personal.castly.data.settings.SearchEngine
-import com.personal.castly.ui.theme.BrandTitle
+import com.personal.castly.data.settings.UiScale
+import com.personal.castly.ui.cast.shareReport
 import com.personal.castly.ui.theme.Castly
+import com.personal.castly.ui.theme.ColonBlack
+import com.personal.castly.ui.theme.ColonRed
+import com.personal.castly.ui.theme.DarkPalette
+import com.personal.castly.ui.theme.LightPalette
+import com.personal.castly.ui.theme.SurfaceVariantDark
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -72,36 +124,58 @@ fun SettingsScreen(
     val openBrowserOnStart by AppSettings.openBrowserOnStart.collectAsStateWithLifecycle()
     val searchEngine by AppSettings.searchEngine.collectAsStateWithLifecycle()
     val adBlockEnabled by AppSettings.adBlockEnabled.collectAsStateWithLifecycle()
+    val adBlockPausedSites by AppSettings.adBlockPausedSites.collectAsStateWithLifecycle()
     val adBlockStatus by AdBlockEngine.status.collectAsStateWithLifecycle()
     val diagnostics by AppSettings.diagnosticsMode.collectAsStateWithLifecycle()
     val appTheme by AppSettings.appTheme.collectAsStateWithLifecycle()
+    val uiScale by AppSettings.uiScale.collectAsStateWithLifecycle()
     val castToLastTv by AppSettings.castToLastTv.collectAsStateWithLifecycle()
     val subtitles by AppSettings.subtitlesEnabled.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
-    var showThemeDialog by remember { mutableStateOf(false) }
     var showEngineDialog by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
+    var showPausedSitesDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
-        Column(modifier = Modifier.padding(start = 18.dp, top = 12.dp, bottom = 8.dp)) {
-            Text("AJUSTES", style = BrandTitle, color = MaterialTheme.colorScheme.onSurface)
-            Box(modifier = Modifier.padding(top = 2.dp).width(32.dp).height(2.dp).background(MaterialTheme.colorScheme.primary))
-        }
+        Text(
+            text = "Ajustes",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 6.dp)
+        )
 
         SettingsGroup("Apariencia") {
-            ClickRow(
-                title = "Tema",
-                subtitle = appTheme.displayName,
-                onClick = { showThemeDialog = true }
+            ThemeCardsSelector(
+                selected = appTheme,
+                onSelect = AppSettings::setAppTheme,
+                modifier = Modifier.padding(12.dp)
+            )
+            GroupDivider()
+            UiScaleSelector(
+                selected = uiScale,
+                onSelect = AppSettings::setUiScale,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
             )
         }
 
@@ -110,23 +184,42 @@ fun SettingsScreen(
                 title = "Abrir directo en el navegador",
                 subtitle = "Saltea el inicio y arranca en la página de ${searchEngine.displayName}.",
                 checked = openBrowserOnStart,
-                onCheckedChange = AppSettings::setOpenBrowserOnStart
+                onCheckedChange = AppSettings::setOpenBrowserOnStart,
+                leadingIcon = Icons.Default.OpenInBrowser
             )
         }
 
         SettingsGroup("Envío al TV") {
             SwitchRow(
                 title = "Mandar directo a la última TV",
-                subtitle = "Si la última tele que usaste está prendida, el botón de enviar la usa sin preguntar. Para cambiarla, tocá \"Cambiar TV\" en el aviso.",
+                subtitle = "Si el último TV que usaste está prendido, el botón de enviar lo usa sin preguntar. Para elegir otro, tocá \"Cambiar TV\" en el control remoto.",
                 checked = castToLastTv,
-                onCheckedChange = AppSettings::setCastToLastTv
+                onCheckedChange = AppSettings::setCastToLastTv,
+                leadingIcon = Icons.Default.Tv
             )
             GroupDivider()
             SwitchRow(
                 title = "Subtítulos en español",
-                subtitle = "Si el video no está en español y la página tiene subtítulos, se mandan al TV. No todas las teles los muestran.",
+                subtitle = "Si el video no está en español y la página tiene subtítulos, se mandan al TV. No todos los TVs los muestran.",
                 checked = subtitles,
-                onCheckedChange = AppSettings::setSubtitlesEnabled
+                onCheckedChange = AppSettings::setSubtitlesEnabled,
+                leadingIcon = Icons.Default.Subtitles
+            )
+            GroupDivider()
+            ClickRow(
+                title = "Batería en segundo plano",
+                subtitle = if (batteryUnrestricted) {
+                    "Sin restricciones. El envío al TV se mantiene estable con la pantalla apagada."
+                } else {
+                    "Si el video se corta al apagar la pantalla, elegí «Sin restricciones» en la batería de Castly."
+                },
+                onClick = {
+                    if (!openBatteryOptimizationSettings(context)) {
+                        onShowSnackbar("No se pudieron abrir los ajustes de batería")
+                    }
+                },
+                leadingIcon = Icons.Default.BatterySaver,
+                badge = if (batteryUnrestricted) "Sin límites" else "Optimizada"
             )
         }
 
@@ -134,14 +227,19 @@ fun SettingsScreen(
             ClickRow(
                 title = "Buscador",
                 subtitle = "${searchEngine.displayName}: página de inicio y búsquedas desde la barra",
-                onClick = { showEngineDialog = true }
+                onClick = { showEngineDialog = true },
+                leadingIcon = Icons.Default.Search
             )
             GroupDivider()
             SwitchRow(
                 title = "Bloquear publicidad",
                 subtitle = "Saca anuncios y rastreadores de las páginas. Si un video no carga, probá apagarlo.",
                 checked = adBlockEnabled,
-                onCheckedChange = AppSettings::setAdBlockEnabled
+                onCheckedChange = { enabled ->
+                    AppSettings.setAdBlockEnabled(enabled)
+                    if (enabled) AdBlockEngine.refreshIfStaleAsync(context.applicationContext)
+                },
+                leadingIcon = Icons.Default.Shield
             )
             if (adBlockEnabled) {
                 GroupDivider()
@@ -151,51 +249,69 @@ fun SettingsScreen(
                 }
                 ClickRow(
                     title = "Actualizar lista de bloqueo",
-                    subtitle = "%,d dominios bloqueados".format(Locale("es", "AR"), adBlockStatus.domains) +
+                    subtitle = "%,d dominios bloqueados".format(Locale.forLanguageTag("es-AR"), adBlockStatus.domains) +
                         (if (listAge != null) " · lista HaGeZi Pro de $listAge" else " · todavía sin la lista completa") +
                         ". Se actualiza sola cada semana.",
                     onClick = {
+                        if (adBlockStatus.updating) return@ClickRow
+                        val deferred = AdBlockEngine.refreshAsync(context.applicationContext)
                         scope.launch {
-                            val ok = AdBlockEngine.refresh(context.applicationContext)
+                            val ok = deferred.await()
                             onShowSnackbar(if (ok) "Lista actualizada" else "No se pudo bajar la lista")
                         }
                     },
+                    leadingIcon = Icons.Default.Refresh,
                     trailing = {
                         if (adBlockStatus.updating) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                         }
                     }
                 )
+                if (adBlockPausedSites.isNotEmpty()) {
+                    GroupDivider()
+                    ClickRow(
+                        title = "Sitios con AdBlock pausado",
+                        subtitle = "${adBlockPausedSites.size} sitio(s) sin bloqueo de anuncios",
+                        onClick = { showPausedSitesDialog = true },
+                        leadingIcon = Icons.Default.RemoveModerator,
+                        badge = adBlockPausedSites.size.toString()
+                    )
+                }
             }
             GroupDivider()
             ClickRow(
                 title = "Borrar datos de navegación",
-                subtitle = "Cookies, caché y sesiones iniciadas en las páginas",
-                onClick = { showClearDialog = true }
+                subtitle = "Cookies, caché, sesiones iniciadas, historial de últimos envíos y cola guardada",
+                onClick = { showClearDialog = true },
+                leadingIcon = Icons.Default.DeleteOutline,
+                danger = true
             )
         }
+
 
         SettingsGroup("Avanzado") {
             ClickRow(
                 title = "Mandar informe del último envío al TV",
-                subtitle = "Si algo no anduvo bien, mandáselo a quien te ayuda con la app: dice qué pasó con el TV y con el video.",
+                subtitle = "Si algo falló, compartí el informe de diagnóstico: incluye el detalle técnico de qué pasó con el TV y el video.",
                 onClick = {
                     scope.launch {
                         val report = withContext(Dispatchers.IO) { CastManager.reportText() }
                         if (report == null) {
                             onShowSnackbar("Todavía no mandaste nada al TV")
-                        } else {
-                            shareReport(context, report)
+                        } else if (!shareReport(context, report)) {
+                            onShowSnackbar("No hay ninguna app para compartir")
                         }
                     }
-                }
+                },
+                leadingIcon = Icons.Default.Share
             )
             GroupDivider()
             SwitchRow(
                 title = "Modo diagnóstico",
                 subtitle = "Agrega al navegador un botón que muestra qué pidió la página. Sirve para ver por qué un sitio no levanta el video.",
                 checked = diagnostics,
-                onCheckedChange = AppSettings::setDiagnosticsMode
+                onCheckedChange = AppSettings::setDiagnosticsMode,
+                leadingIcon = Icons.Default.BugReport
             )
         }
 
@@ -203,65 +319,31 @@ fun SettingsScreen(
             ClickRow(
                 title = "Castly ${appVersion(context)}",
                 subtitle = "Manda videos de páginas web al Smart TV por DLNA.\nVersión ${BuildConfig.BUILD_ID}",
-                onClick = null
+                onClick = null,
+                leadingIcon = Icons.Default.Cast
             )
             GroupDivider()
             ClickRow(
                 title = "Ayuda",
-                subtitle = "Cómo mandar un video y qué hacer si la tele no aparece",
-                onClick = { showHelpDialog = true }
+                subtitle = "Cómo mandar un video y qué hacer si el TV no aparece",
+                onClick = { showHelpDialog = true },
+                leadingIcon = Icons.AutoMirrored.Filled.HelpOutline
             )
             GroupDivider()
             ClickRow(
                 title = "Licencias",
                 subtitle = "Software de código abierto y licencia de la app",
-                onClick = { showLicensesDialog = true }
+                onClick = { showLicensesDialog = true },
+                leadingIcon = Icons.Default.Description
             )
             GroupDivider()
             ClickRow(
                 title = "Política de privacidad",
                 subtitle = "Ver cómo se manejan tus datos",
-                onClick = { onOpenUrl("https://github.com/TizianoBertinetti/castly/blob/main/POLITICA_DE_PRIVACIDAD.md") }
+                onClick = { onOpenUrl("https://github.com/TizianoBertinetti/castly/blob/main/POLITICA_DE_PRIVACIDAD.md") },
+                leadingIcon = Icons.Default.PrivacyTip
             )
         }
-    }
-
-    if (showThemeDialog) {
-        AlertDialog(
-            onDismissRequest = { showThemeDialog = false },
-            title = { Text("Tema") },
-            text = {
-                Column {
-                    AppTheme.choices.forEach { option ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(
-                                    selected = option == appTheme,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        AppSettings.setAppTheme(option)
-                                        showThemeDialog = false
-                                    }
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = option == appTheme,
-                                onClick = null,
-                                colors = RadioButtonDefaults.colors(selectedColor = MaterialTheme.colorScheme.primary)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(option.displayName)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showThemeDialog = false }) { Text("Cerrar", color = MaterialTheme.colorScheme.onSurface) }
-            }
-        )
     }
 
     if (showEngineDialog) {
@@ -269,11 +351,12 @@ fun SettingsScreen(
             onDismissRequest = { showEngineDialog = false },
             title = { Text("Buscador") },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     SearchEngine.entries.forEach { engine ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
                                 .selectable(
                                     selected = engine == searchEngine,
                                     role = Role.RadioButton,
@@ -306,7 +389,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Borrar datos de navegación") },
-            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies y caché. Tus sitios guardados no se tocan.") },
+            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos y la cola de reproducción. Tus sitios guardados no se tocan.") },
             confirmButton = {
                 Button(onClick = {
                     clearBrowsingData(context)
@@ -331,15 +414,15 @@ fun SettingsScreen(
                         .padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Cómo mandar un video", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Cómo mandar un video", style = MaterialTheme.typography.titleMedium, color = Castly.colors.accentText)
                     Text(
-                        "Buscá o pegá la dirección de una página con video en Inicio o en el navegador. Al reproducirlo, tocá 'Enviar al TV' y elegí tu tele.",
+                        "Buscá o pegá la dirección de una página con video en Inicio o en el navegador. Al reproducirlo, tocá 'Enviar al TV' y elegí tu TV.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text("Qué hacer si la TV no aparece", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Qué hacer si el TV no aparece", style = MaterialTheme.typography.titleMedium, color = Castly.colors.accentText)
                     Text(
-                        "1. Verificá que el celular y la tele estén en la misma red Wi-Fi (no uses datos móviles ni redes de invitados).\n2. Asegurate de que la tele esté prendida y conectada a la red.\n3. En la tele, revisá que la opción de DLNA, DMR o 'Reproducción remota' esté habilitada.",
+                        "1. Verificá que el celular y el TV estén en la misma red Wi-Fi (no uses datos móviles ni redes de invitados).\n2. Asegurate de que el TV esté prendido y conectado a la red.\n3. En el TV, revisá que la opción de DLNA, DMR o 'Reproducción remota' esté habilitada.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -362,16 +445,19 @@ fun SettingsScreen(
                         .padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Castly", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Castly", style = MaterialTheme.typography.titleMedium, color = Castly.colors.accentText)
                     Text(
                         "Licencia MIT\nCopyright (c) 2026 Tiziano Bertinetti\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text("Bibliotecas utilizadas", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Bibliotecas utilizadas", style = MaterialTheme.typography.titleMedium, color = Castly.colors.accentText)
                     Text(
                         "• AndroidX (Core, Activity, WebKit, Room) — Apache License 2.0\n" +
                         "• Jetpack Compose (UI, Material 3, Icons, Navigation, Lifecycle) — Apache License 2.0\n" +
+                        "• AndroidX Media3 (ExoPlayer) — Apache License 2.0\n" +
+                        "• ZXing Core (códigos QR) — Apache License 2.0\n" +
+                        "• mpegts.js (receptor web) — Apache License 2.0\n" +
                         "• KotlinX Coroutines — Apache License 2.0\n" +
                         "• OkHttp (Square, Inc.) — Apache License 2.0",
                         style = MaterialTheme.typography.bodySmall,
@@ -384,15 +470,217 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showPausedSitesDialog) {
+        LaunchedEffect(adBlockPausedSites.isEmpty()) {
+            if (adBlockPausedSites.isEmpty()) showPausedSitesDialog = false
+        }
+        AlertDialog(
+            onDismissRequest = { showPausedSitesDialog = false },
+            title = { Text("Sitios con AdBlock pausado") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    adBlockPausedSites.sorted().forEach { host ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = host,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { AppSettings.removeAdBlockPausedSite(host) }) {
+                                Icon(Icons.Default.Close, contentDescription = "Reactivar AdBlock en $host")
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    AppSettings.clearAdBlockPausedSites()
+                    showPausedSitesDialog = false
+                }) { Text("Reactivar todos", color = Castly.colors.accentText) }
+            },
+            confirmButton = {
+                Button(onClick = { showPausedSitesDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ThemeCardsSelector(
+    selected: AppTheme,
+    onSelect: (AppTheme) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val systemDark = isSystemInDarkTheme()
+    val systemColors = remember(systemDark) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val dynamic = if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            Triple(dynamic.background, dynamic.surfaceContainerHigh, dynamic.primary)
+        } else {
+            val base = if (systemDark) DarkPalette else LightPalette
+            Triple(base.paper, base.panelHead, base.accent)
+        }
+    }
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AppTheme.choices.forEach { option ->
+            val isSelected = option == selected
+            val (bg, card, accent) = when (option) {
+                AppTheme.COLON -> Triple(ColonBlack, SurfaceVariantDark, ColonRed)
+                AppTheme.LIGHT -> Triple(LightPalette.paper, LightPalette.panel, LightPalette.accent)
+                AppTheme.DARK -> Triple(DarkPalette.paper, DarkPalette.panelHead, DarkPalette.accent)
+                AppTheme.SYSTEM -> systemColors
+            }
+            val shortName = option.displayName.substringBefore(' ')
+            Surface(
+                onClick = { onSelect(option) },
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Castly.colors.divider
+                ),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(bg)
+                            .padding(5.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.72f)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(accent)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(card)
+                            )
+                        }
+                    }
+                    Text(
+                        text = shortName,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiScaleSelector(
+    selected: UiScale,
+    onSelect: (UiScale) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.FormatSize,
+                contentDescription = null,
+                tint = Castly.colors.accentText,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            RowTexts(
+                title = "Tamaño de la interfaz",
+                subtitle = "Ajusta texto, botones e íconos en toda la app",
+                danger = false,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            UiScale.entries.forEach { option ->
+                val isSelected = option == selected
+                Surface(
+                    selected = isSelected,
+                    onClick = { onSelect(option) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Castly.colors.divider
+                    ),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.defaultMinSize(minHeight = 30.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Aa",
+                                fontSize = when (option) {
+                                    UiScale.SMALL -> 14.sp
+                                    UiScale.MEDIUM -> 18.sp
+                                    UiScale.LARGE -> 22.sp
+                                },
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = option.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     Text(
-        title.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
         color = Castly.colors.accentText,
-        modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 8.dp)
+        modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 8.dp)
     )
     Column(
         modifier = Modifier
@@ -408,7 +696,13 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
 internal fun GroupDivider() = HorizontalDivider(color = Castly.colors.divider, modifier = Modifier.padding(start = 16.dp))
 
 @Composable
-internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+internal fun SwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    leadingIcon: ImageVector? = null
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -416,7 +710,16 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChec
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RowTexts(title, subtitle, Modifier.weight(1f))
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = Castly.colors.accentText,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+        }
+        RowTexts(title, subtitle, danger = false, modifier = Modifier.weight(1f))
         Spacer(modifier = Modifier.width(12.dp))
         Switch(
             checked = checked,
@@ -425,7 +728,8 @@ internal fun SwitchRow(title: String, subtitle: String, checked: Boolean, onChec
                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
                 uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = Castly.colors.divider
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline
             )
         )
     }
@@ -436,6 +740,9 @@ internal fun ClickRow(
     title: String,
     subtitle: String,
     onClick: (() -> Unit)?,
+    leadingIcon: ImageVector? = null,
+    danger: Boolean = false,
+    badge: String? = null,
     trailing: @Composable () -> Unit = {}
 ) {
     Row(
@@ -445,17 +752,62 @@ internal fun ClickRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        RowTexts(title, subtitle, Modifier.weight(1f))
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (danger) MaterialTheme.colorScheme.error else Castly.colors.accentText,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+        }
+        RowTexts(title, subtitle, danger = danger, modifier = Modifier.weight(1f))
+        if (badge != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
         trailing()
     }
 }
 
 @Composable
-private fun RowTexts(title: String, subtitle: String, modifier: Modifier) {
+private fun RowTexts(title: String, subtitle: String, danger: Boolean = false, modifier: Modifier) {
     Column(modifier = modifier) {
-        Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            title,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        )
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+}
+
+private fun openBatteryOptimizationSettings(context: Context): Boolean {
+    val appDetailsIntent = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", context.packageName, null)
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { context.startActivity(appDetailsIntent) }.isSuccess) return true
+
+    val batteryListIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching { context.startActivity(batteryListIntent) }.isSuccess
 }
 
 private fun appVersion(context: Context): String =
@@ -464,6 +816,7 @@ private fun appVersion(context: Context): String =
 /** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView e historial de envíos. */
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
+    CastQueue.clear()
     CookieManager.getInstance().apply {
         removeAllCookies(null)
         flush()

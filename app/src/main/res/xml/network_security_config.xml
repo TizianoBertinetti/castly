@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Navegador general + cliente DLNA:
+  - El tráfico HTTP plano sigue habilitado por defecto porque la app se comunica por HTTP con TVs
+    DLNA en la red local, el servidor interno en loopback y reproductores/CDNs web sin TLS.
+  - Solo se confía en las CAs del sistema en release.
+  - Los servicios propios y extractores conocidos se fijan explícitamente a HTTPS obligatorio.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">raw.githubusercontent.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">vimeo.com</domain>
+        <domain includeSubdomains="true">dailymotion.com</domain>
+        <domain includeSubdomains="true">vk.com</domain>
+        <domain includeSubdomains="true">vk.ru</domain>
+        <domain includeSubdomains="true">vkvideo.ru</domain>
+    </domain-config>
+</network-security-config>

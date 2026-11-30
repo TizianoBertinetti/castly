@@ -1,7 +1,9 @@
 package com.personal.castly
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SharedLinkTest {
@@ -25,4 +27,19 @@ class SharedLinkTest {
 
     @Test
     fun nothingShared() = assertNull(SharedLink.find(null))
+
+    @Test
+    fun sharedLocalVideoSupportsContentFileAndVideoExtensions() {
+        assertTrue(SharedLink.isSupportedSharedVideo("content", "video/mp4", null))
+        assertTrue(SharedLink.isSupportedSharedVideo("CONTENT", "video/x-matroska", "peli.mkv"))
+        assertTrue(SharedLink.isSupportedSharedVideo("file", "application/octet-stream", "clip.mkv"))
+        assertTrue(SharedLink.isSupportedSharedVideo("content", null, "VACACIONES.MP4"))
+
+        assertFalse(SharedLink.isSupportedSharedVideo("https", "video/mp4", "stream.mp4"))
+        assertFalse(SharedLink.isSupportedSharedVideo("http", "video/mp4", "stream.mp4"))
+        assertFalse(SharedLink.isSupportedSharedVideo("content", "image/jpeg", "foto.jpg"))
+        assertFalse(SharedLink.isSupportedSharedVideo("content", "text/plain", "nota.txt"))
+        assertFalse(SharedLink.isSupportedSharedVideo("content", "application/octet-stream", "archivo.bin"))
+        assertFalse(SharedLink.isSupportedSharedVideo(null, "video/mp4", "clip.mp4"))
+    }
 }

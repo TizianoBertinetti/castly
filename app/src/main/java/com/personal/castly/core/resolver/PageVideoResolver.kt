@@ -5,6 +5,7 @@ import com.personal.castly.core.sniffer.VideoUrl
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
 
 /**
@@ -104,6 +105,8 @@ object PageVideoResolver {
             throw e
         } catch (e: Exception) {
             Resolution.Failed(explain(site, e))
+        } catch (e: LinkageError) {
+            Resolution.Failed(explain(site, e))
         }
     }
 
@@ -126,12 +129,9 @@ object PageVideoResolver {
     private data class Parts(val host: String, val path: String, val query: Map<String, String>)
 
     private fun split(url: String): Parts? {
-        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return null
-        if (uri.scheme != "http" && uri.scheme != "https") return null
-        val host = uri.host?.lowercase() ?: return null
-        val query = uri.rawQuery.orEmpty().split('&').filter { '=' in it }.associate {
-            it.substringBefore('=') to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
-        }
-        return Parts(host, uri.path.orEmpty(), query)
+        val httpUrl = url.trim().toHttpUrlOrNull() ?: return null
+        val host = httpUrl.host.lowercase()
+        val query = httpUrl.queryParameterNames.associateWith { name -> httpUrl.queryParameter(name).orEmpty() }
+        return Parts(host, httpUrl.encodedPath, query)
     }
 }

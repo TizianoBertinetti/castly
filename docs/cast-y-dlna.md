@@ -11,8 +11,12 @@ El paquete `com.personal.castly.cast` implementa toda la pila de descubrimiento 
 | `LanNetwork.kt` | `object LanNetwork` | Enlace explícito de sockets UDP/HTTP a Wi-Fi o Ethernet para evadir rutas VPN y consultar estado de la red local. |
 | `SsdpDiscovery.kt` | `object SsdpDiscovery` | Descubrimiento multicast SSDP + sondeo directo de TVs conocidas + descarga y parseo XML de descriptores DMR. |
 | `DlnaController.kt` | `object DlnaController` | Cliente SOAP UPnP (`AVTransport:1`, `RenderingControl:1`, `ConnectionManager:1`), constructor DIDL-Lite y negociación MIME. |
-| `CastManager.kt` | `object CastManager` | Orquestador central de sesiones, estado, cola, historial, seeks, calidad por TV y fallbacks. |
-| `CastPlaybackService.kt` | `class CastPlaybackService` | Servicio `foregroundServiceType="mediaPlayback"` con `MediaSession`, `VolumeProvider`, notificación y locks de CPU/Wi-Fi. |
+| `CastManager.kt` | `object CastManager` | Fachada pública del subsistema de casteo y transmisión de pantalla: descubrimiento SSDP y enlace entre el entorno Android (`PowerManager`, `Context`, `MediaStreamServer`, `ScreenMirrorController`, `DlnaController`, `AppSettings`, `CastHistory`, `CastQueue`) y los módulos internos. |
+| `CastSessionEngine.kt` | `internal class CastSessionEngine` | Máquina de estados y orquestación de sesiones (polling adaptativo `1 s`/`4 s`, límite `720p` en ahorro de batería, debounces de seek/calidad, degradación automática, cola, espejo de pantalla y recuperación Wi-Fi) desacoplada vía `CastEnvironment` y `EngineConfig`. |
+| `CastStreamPreparer.kt` | `internal class CastStreamPreparer` | Construcción pura en JVM de headers (`User-Agent`, `Referer`, `Origin`), caché 60 s de `probeOptions`, preparación de streams, carga de subtítulos y renovación vía `StreamBackend`. |
+| `CastReportStore.kt` | `internal class CastReportStore` | Ciclo de vida del `CastReport` activo y escritura atómica (`createTempFile` + `Files.move`) en `filesDir/ultimo_envio_al_tv.txt`. |
+| `CastPlaybackService.kt` | `class CastPlaybackService` | Servicio `mediaPlayback\|mediaProjection` (promovido a `mediaProjection` **solo** durante espejo de pantalla tras consentimiento) con `MediaSession`, `VolumeProvider`, notificación y relajación inteligente de `WifiLock` tras `2 min` de pausa. |
+| `ScreenMirrorController.kt` | `internal class ScreenMirrorController` | Captura de pantalla con `MediaProjection` + `VirtualDisplay` + `MediaCodec` H.264 (`1 s` repeat-frame, buffers reutilizables y rotación automática vía `DisplayListener` / `onCapturedContentResize` con debounce de `250 ms` sin cortar la sesión) y audio interno opcional en API 29+ (`AudioPlaybackCapture` + AAC) hacia `ScreenMirrorHub`. |
 | `PlaybackWatcher.kt` | `internal class PlaybackWatcher` | Lógica pura que monitorea los polls para detectar TV perdido, fallo al abrir, secuestro por otra app o paro en TV. |
 | `StallDetector.kt` | `internal class StallDetector` | Lógica pura que detecta trabas repetidas o prolongadas y dispara degradación automática de calidad. |
 | `NetworkDropRecovery.kt` | `internal class NetworkDropRecovery` | Lógica pura (`@Synchronized`) que coalesca múltiples cierres de socket de un mismo corte de Wi-Fi y limita reintentos. |
@@ -27,7 +31,7 @@ El paquete `com.personal.castly.cast` implementa toda la pila de descubrimiento 
 
 Cuando el teléfono tiene una VPN activa, el socket por defecto de Android intenta enviar tráfico local por el túnel. `LanNetwork` resuelve esto consultando `ConnectivityManager`:
 
-- `current(): Network?` busca en `cm.allNetworks` la primera red con `TRANSPORT_WIFI` o `TRANSPORT_ETHERNET`.
+- `current(): Network?` busca en `cm.allNetworks` la primera red con `TRANSPORT_WIFI` o `TRANSPORT_ETHERNET` que **no** tenga `TRANSPORT_VPN` (con fallback si no existe alternativa).
 - `bind(socket: DatagramSocket)` llama a `network.bindSocket(socket)` antes de enlazar el puerto local.
 - `openConnection(url: String)` abre conexiones HTTP mediante `network.openConnection(URL(url))`.
 - `status()` devuelve `LanNetwork.Status(onWifi, vpnActive, ipv4)` extrayendo la primera dirección `Inet4Address` de `LinkProperties`.
@@ -47,13 +51,13 @@ Cuando el teléfono tiene una VPN activa, el socket por defecto de Android inten
 
 **Mecánica de `search()`**:
 1. **Sondeo directo previo**: antes de abrir multicast, consulta en paralelo hasta las últimas **5** URLs de `AppSettings.knownTvLocations()` por HTTP unicast directo (sortea routers mesh con *IGMP snooping* o aislamiento multicast).
-2. **MulticastLock**: adquiere `WifiManager.MulticastLock("castly_ssdp_discovery")` con conteo de referencias y lo libera en `finally`.
+2. **MulticastLock**: adquiere `WifiManager.MulticastLock("castly_ssdp_discovery")` con conteo de referencias y garantiza su liberación junto con los sockets en `finally`.
 3. **Sockets**: abre un socket `M-SEARCH` en puerto efímero `0` ligado vía `LanNetwork.bind()` y, si el puerto `1900` no está ocupado por otro proceso, abre un socket opcional unido al grupo multicast para escuchar anuncios `NOTIFY` (`ssdp:alive`).
 4. **Lectura acotada**: ajusta `soTimeout = (deadline - now)` en cada lectura para terminar puntualmente a los 3,5 s aunque la red esté ruidosa.
 5. **Actualización progresiva**: cada `LOCATION` HTTP única dispara una descarga XML en `Dispatchers.IO`; a medida que responden los renderers válidos, emite `onUpdate` ordenado alfabéticamente por `friendlyName`.
 
 **Parsing XML y defensas (`parseDeviceDescription`)**:
-- **Parsing bloque por bloque `<service>...</service>`**: evita el bug presente en descriptores Samsung donde `RenderingControl` aparece antes que `AVTransport` y una búsqueda global capturaría el `controlURL` equivocado.
+- **Parsing bloque por bloque `<service>...</service>` (tolerante a prefijos de namespace, atributos y tags autocerrables)**: evita el bug presente en descriptores Samsung donde `RenderingControl` aparece antes que `AVTransport` y una búsqueda global capturaría el `controlURL` equivocado.
 - **Filtro obligatorio**: exige un servicio con `:service:AVTransport:`. Dispositivos auxiliares que comparten `friendlyName` (Samsung `RemoteControlReceiver`, `MainTVServer2`, `DIAL`, routers, NAS) se agregan a la caché negativa `notRenderers` para no volver a pedir su XML.
 - **Resolución de URLs RFC**: si `controlURL` es relativa (como `control/AVTransport` en Philips), la resuelve con `URL(URL(baseUrl), controlUrl)` respetando puerto y subrutas.
 - **Defensa anti-SSRF (`sameDevice`, `S-8`)**: todo `controlURL` resuelto debe apuntar al mismo host que `locationUrl` o que la IP del remitente (`senderIp`), bloqueando redirecciones SOAP maliciosas hacia otro equipo de la LAN.
@@ -98,12 +102,14 @@ Connection: close
 | `Stop` | `AVTransport:1` | `InstanceID` | `Boolean` |
 | `Seek` | `AVTransport:1` | `InstanceID`, `Unit = "REL_TIME"`, `Target = "HH:MM:SS"` (`Locale.US`) | `Boolean` |
 | `GetTransportInfo` | `AVTransport:1` | `InstanceID` | `TransportInfo(state, status)` |
-| `GetPositionInfo` | `AVTransport:1` | `InstanceID` | `PositionInfo(positionMs, durationMs, trackUri)` vía `parseUpnpTime` |
+| `GetPositionInfo` | `AVTransport:1` | `InstanceID` | `PositionInfo(positionMs, durationMs, trackUri)?` (`null` si falla) vía `parseUpnpTimeOrNull` |
 | `GetVolume` | `RenderingControl:1` | `InstanceID`, `Channel = "Master"` | `Int?` (`null` si el TV no expone `RenderingControl`) |
 | `SetVolume` | `RenderingControl:1` | `InstanceID`, `Channel = "Master"`, `DesiredVolume` (`0..100`) | `Boolean` |
+| `GetMute` | `RenderingControl:1` | `InstanceID`, `Channel = "Master"` | `Boolean?` (`null` si falla o no expone `Mute`) |
+| `SetMute` | `RenderingControl:1` | `InstanceID`, `Channel = "Master"`, `DesiredMute` (`1`/`0`) | `Boolean` |
 | `GetProtocolInfo` | `ConnectionManager:1` | *(Sin argumentos)* | `String?` (`Sink`, cacheado por `device.id`) |
 
-> **Nota:** `SetMute` y `GetMute` no están implementados en `DlnaController`.
+> **Nota de Mute:** Cuando un televisor no implementa `SetMute`, `CastSessionEngine.toggleMute()` realiza fallback automático bajando el volumen a `0` y recordando el volumen previo para restaurarlo al desmutear (`muteFallbackActive`).
 
 ### 3.3 Metadatos DIDL-Lite y subtítulos
 
@@ -135,8 +141,8 @@ Connection: close
 - **Secuencia en 4 pasos de `DlnaController.cast()`**:
   1. **Stop condicional + settle**: consulta `GetTransportInfo`; solo envía `Stop` si el TV no responde o no está en `{"NO_MEDIA_PRESENT", "STOPPED"}`, espera hasta 3 s a que quede libre y reposa `stopSettleMs = 1500 ms`.
   2. **`SetAVTransportURI` con fallback 714**: recorre los MIMEs ordenados, sincroniza el `Content-Type` en `MediaStreamServer` vía callback `onMimeType` y prueba; si recibe UPnP `714` pasa al siguiente MIME; con cualquier otro error aborta.
-  3. **Espera pre-Play**: consulta hasta 8 veces (cada 500 ms) `GetTransportInfo` hasta que `state != "TRANSITIONING"`.
-  4. **`Play` con reintentos 701**: intenta hasta 4 veces cada 1 s si el decodificador aún está abriendo el flujo y devuelve UPnP `701`.
+  3. **Espera pre-Play**: consulta hasta 8 veces (cada 500 ms) `GetTransportInfo` hasta que `state != "TRANSITIONING"`; si el TV inició reproducción automática (`state == "PLAYING"`), omite el `Play` redundante.
+  4. **`Play` con reintentos 701**: intenta hasta 4 veces cada 1 s si el decodificador aún está abriendo el flujo y devuelve UPnP `701` (con `upnpError` y `escapeXml`/`unescapeXml` seguros para XML 1.0 y codepoints Unicode válidos).
 
 | Código recibido | Significado mapeado en `describeFailure` |
 |---|---|
@@ -163,17 +169,23 @@ Connection: close
 
 ---
 
-## 5. Orquestación completa (`CastManager.kt`)
+## 5. Orquestación modular (`CastManager`, `CastSessionEngine`, `CastStreamPreparer`, `CastReportStore`)
+
+`CastManager` actúa como fachada pública delgada (~411 líneas) delegando en componentes internos instanciables y testeables en JVM pura (`CastSessionEngineTest`, `CastStreamPreparerTest`), y expone además `upstreamHeadersForPreview(video)` para reutilizar los encabezados de sesión desde el reproductor inline Media3:
+
+- **`CastSessionEngine`** (parametrizado con `EngineConfig` e interfaz `CastEnvironment`): concentra las primitivas de concurrencia (`generation`, `seekToken`, `commandMutex`, `volumeRequests`), el polling de estado, el control remoto, las carreras `stop()` vs `castTo()`, la auto-degradación, el avance de cola y la recuperación Wi-Fi.
+- **`CastStreamPreparer`** (desacoplado mediante `StreamBackend`): reconstruye `User-Agent`, `Referer` y `Origin` con `java.net.URI` sin depender de `android.net.Uri`, sondea opciones con caché de 60 s (unificando subtítulos de la página y HLS/DASH), prepara streams (`SplitStreams`, archivos locales `LOCAL_FILE`, HLS, DASH sin DRM, progresivo, WebSocket), descarga o lee subtítulos locales (`content://`) aplicando `shiftMs` y renueva enlaces desde resolvers.
+- **`CastReportStore`**: mantiene el informe abierto y guarda `ultimo_envio_al_tv.txt` de forma atómica bajo `writeMutex`.
 
 ### 5.1 Estados expuestos y constantes principales
 
-- `sessionState: StateFlow<CastSessionState>`: `isCasting`, `deviceName`, `videoTitle`, `isPlaying`, `isBuffering`, `positionMs`, `durationMs`, `canSeek`, `volume`, `error`, `quality`, `resumedFromMs`.
+- `sessionState: StateFlow<CastSessionState>`: `isCasting`, `deviceName`, `videoTitle`, `isPlaying`, `isBuffering`, `positionMs`, `durationMs`, `canSeek`, `volume`, `isMuted`, `sleepTimerEndMs`, `sleepAfterCurrent`, `error`, `quality`, `resumedFromMs`, `previousVideoTitle`, `previousVideoPositionMs`, `previousVideoExpiresAtMs`.
 - `failure: StateFlow<CastFailure?>`: dispara `CastFailureDialog` cuando falla el envío sin haber sido cancelado.
-- `options: StateFlow<StreamOptions>` y `choice: StateFlow<StreamChoice>`: calidades/audios/subtítulos detectados para el video actual y selección activa.
+- `options: StateFlow<StreamOptions>` y `choice: StateFlow<StreamChoice>`: calidades/audios/subtítulos detectados para el video actual y selección activa (incluyendo `subtitleUrl`, `subtitleLabel` y `subtitleOffsetMs`).
 
 | Constante | Valor | Significado |
 |---|---|---|
-| `SKIP_MS` | `10_000L` | Salto de adelanto/retroceso (±10 s) |
+| `SKIP_MS` | `10_000L` | Salto rápido de adelanto/retroceso (±10 s; UI añade píldoras `±30 s` y `±1 m`) |
 | `POLL_INTERVAL_MS` | `1000L` | Frecuencia de sondeo al TV (1 Hz) |
 | `VOLUME_POLL_EVERY` / `VOLUME_HOLD_MS` | `5` ticks / `3000L` | Consulta volumen cada ~5 s sin pisar cambios recientes del usuario |
 | `SEEK_DEBOUNCE_MS` | `700L` | Agrupa toques rápidos de ±10 s en un solo seek |
@@ -182,28 +194,33 @@ Connection: close
 | `WIFI_SETTLE_MS` / `WIFI_WAIT_MS` | `1000L` / `15_000L` | Espera a que vuelva el Wi-Fi tras una caída |
 | `PROGRESS_SAVE_EVERY` | `10` ticks | Persiste progreso en `CastHistory` cada ~10 s |
 | `NATURAL_END_MS` | `30_000L` | Margen antes del fin en VOD para avanzar automático en `CastQueue` |
+| `PREVIOUS_CAST_TTL_MS` | `180_000L` | Ventana de 3 minutos para volver al video anterior desde el control remoto |
 | `MIN_AUTO_HEIGHT` | `360` | Piso de bajada automática de calidad ante trabas |
+| `PROBE_CACHE_MS` | `60_000L` | Vigencia del caché de `probeOptions` por URL |
 | `REPORT_FILE` | `"ultimo_envio_al_tv.txt"` | Último diagnóstico guardado en `filesDir` |
 
-### 5.2 Flujo de envío, reanudación, cola y parada
+### 5.2 Flujo de envío, reanudación, cola, temporizador y parada
 
-1. **Elección inicial**: toma `choice` manual si viene de la hoja, o `savedChoiceFor(device)` (calidad recordada para ese `device.locationUrl` en `AppSettings.qualityFor` + `audioKey` global). Resetea `autoCapHeight = null`.
-2. **Preparación (`prepareStream`)**:
+1. **Elección inicial y MIME**: toma `choice` manual o `savedChoiceFor(device)` y resetea `autoCapHeight = null`. En `LOCAL_FILE`, prioriza el MIME real detectado del archivo (MKV, WebM, TS, MOV, AVI, MP4) con fallback a `video/mp4` y habilita `seekable = true`.
+2. **Preparación (`CastStreamPreparer.prepareStream`)**:
    - Arranca `MediaStreamServer` (con `CookieManager`) y `CastPlaybackService`.
-   - Rechaza `StreamType.DASH` genérico (explica que aún no se soporta).
-   - Reconstruye `User-Agent`, `Referer` (`sourceFrame`) y `Origin` si faltan.
-   - Aplica tope `min(choice.maxHeight, autoCapHeight)`. Si es `SplitStreams` (YouTube) llama a `prepareSplit` con fallback automático al MP4 360p progresivo si falla el muxing; si es `WEBSOCKET`, llama a `prepareWebSocket`; si es HLS (o lo confirma `isHlsPlaylist`), llama a `prepareHls`; si no, `prepareProgressive`.
+   - Reconstruye `User-Agent`, `Referer` (`sourceFrame` o `pageUrl` cuando el sniffer pasivo no tuvo `Referer`) y `Origin` (vía `java.net.URI` + fallback regex) si faltan.
+   - Aplica tope `min(choice.maxHeight, autoCapHeight)`. Si es `SplitStreams` (YouTube) llama a `prepareSplit` con fallback automático al MP4 360p progresivo si falla el muxing; si es `WEBSOCKET`, llama a `prepareWebSocket`; si es `content://`/`file://`, llama a `prepareLocalFile`; si es DASH sin DRM (`.mpd` o confirmado por `isDashManifest`), llama a `prepareDash`; si es HLS (o lo confirma `isHlsPlaylist`), llama a `prepareHls`; si no, `prepareProgressive`.
    - Si el stream resultante tiene `audioMissing == true`, muestra un aviso en pantalla.
 3. **Reanudación y subtítulos**:
-   - Toma `startMs` explícito o `CastHistory.resumeAtFor(video)` (activo entre `30 s` y `duración - 60 s`, excepto vivos). En HLS posiciona el stream de entrada directamente con `seekHls`; en MP4 programa `seekWhenPlaying` (espera hasta 15 s a que pase a `PLAYING` y manda `Seek`).
-   - Carga subtítulos en español si están habilitados (priorizando español latino, hasta 2 intentos) y los asocia en `/<id>/sub.srt`.
+   - Toma `startMs` explícito o `CastHistory.resumeAtFor(video)` (activo entre `30 s` y `duración - 60 s`, excepto vivos). En HLS/DASH posiciona el stream de entrada directamente con `seekHls`; en MP4 y `LOCAL_FILE` programa `seekWhenPlaying` fuera del `commandMutex` (con guard `generation`).
+   - Carga subtítulos explícitos (`choice.subtitleUrl`, remoto o `.srt`/`.vtt` local `content://`) o busca automáticamente en español (hasta 2 intentos), aplicando el desfase `choice.subtitleOffsetMs` (`±30 s`, editable en vivo con `RemoteControlSheet` sin reiniciar el video).
 4. **Envío al TV y seguimiento**:
    - Fija `MediaStreamServer.allowedClient` al IP del TV, registra el stream en `CastReport` y ejecuta `DlnaController.cast(...)`.
-   - Si acepta (`Ok`): memoriza la TV en `AppSettings.rememberTv`, guarda entrada en `CastHistory` e inicia `pollJob`.
-5. **Cola (`CastQueue`) y fin natural**:
-   - Al terminar un VOD a `<= 30 s` del final y reportar el TV `STOPPED_ON_TV`, `CastManager` marca la entrada como completada (`100%`) y lanza automáticamente el siguiente elemento de `CastQueue`, refrescando enlaces efímeros mediante `fresh()` (`PageVideoResolver.resolve`).
-6. **Parada rápida (`stop`)**:
-   - Incrementa `generation`, limpia `sessionState`, cierra `CastReport`, cierra streams activos y detiene `CastPlaybackService` **al instante** sin esperar a que el TV responda al `DlnaController.stop(device)` enviado en background.
+   - Si acepta (`Ok`): memoriza la TV en `AppSettings.rememberTv`, guarda entrada en `CastHistory` (`resetProgress = startMs == 0L`) e inicia `pollJob` (consultando transporte, posición y `GetVolume`/`GetMute`).
+   - Si falla: `fail()` guarda progreso, limpia `allowedClient` y emite `CastFailure` con `canRetry` para habilitar `retryLastCast()` en `CastFailureDialog`.
+5. **Cola persistida (`CastQueue`), botón `Anterior` (memoria 3 min) / `Siguiente`, temporizador y fin natural**:
+   - La cola persiste en `cola_de_reproduccion.txt`, admite inserción al frente (`prepend`), reordenamiento (`move`) desde `RemoteControlSheet`, salto directo (`playFromQueue`) y reproducción diferida desde la barra *"Cola guardada"* de `HomeScreen` (`startQueued`).
+   - Al avanzar manualmente con `playNext()` (`Siguiente`) o saltar a otro video mientras hay una reproducción activa, `rememberPreviousCastLocked()` guarda un `PreviousCastSnapshot` con el video anterior y su posición durante `PREVIOUS_CAST_TTL_MS = 180_000L` ms (3 minutos), limpiándolo automáticamente al vencer o al ejecutar `stop()`. Al tocar **`Anterior`** (`playPrevious()`), retoma el stream previo desde la posición guardada y antepone el video actual a la cola mediante `CastQueue.prepend()`.
+   - `RemoteControlSheet` ofrece Temporizador de apagado (`15/30/45/60 min` o *"Al terminar"* el video actual): el temporizador sobrevive a `playNext()` / `playPrevious()` al cambiar de episodio y detiene la sesión al cumplirse (respetando *"Al terminar"* sin avanzar al siguiente ítem).
+   - Al terminar un VOD a `<= 30 s` del final y reportar el TV `STOPPED_ON_TV`, si no está activo `sleepAfterCurrent`, `CastManager` marca la entrada como completada (`100%`) y lanza automáticamente el siguiente elemento de `CastQueue`, refrescando enlaces efímeros mediante `fresh()`.
+6. **Parada rápida (`stop`) y `releaseCast()`**:
+   - Incrementa `generation`, limpia `MediaStreamServer.allowedClient`, limpia `sessionState`, cierra `CastReport`, cierra streams activos y detiene `CastPlaybackService` **al instante** sin esperar a que el TV responda al `DlnaController.stop(device)` enviado en background (conservando los ítems pendientes en `CastQueue`).
 
 ---
 
@@ -242,16 +259,12 @@ Si falla con `COULD_NOT_PLAY` por `STOPPED`/`NO_MEDIA_PRESENT` sin `ERROR_OCCURR
 
 ## 7. Servicio en primer plano (`CastPlaybackService.kt`)
 
-- **Tipo de servicio**: `foregroundServiceType="mediaPlayback"` (evita el límite de 6 horas diarias de `dataSync` en Android 15+).
-- **Canal de notificación**: `"cast_playback"` (`IMPORTANCE_LOW`, sin badge); elimina en `onCreate()` el canal heredado `"ProxyChannel"`.
-- **`MediaSession` (`"CastlyCast"`) y `VolumeProvider`**:
-  - Usa `setPlaybackToRemote(tvVolume)` con `VOLUME_CONTROL_ABSOLUTE` (`0..100`, paso `VOLUME_STEP = 5`). **Las teclas físicas de volumen del celular controlan el volumen del TV** mientras dura el cast (nota: el KDoc de cabecera del archivo aún conserva un comentario antiguo diciendo lo contrario).
-  - Expone `PlaybackState` (`STATE_BUFFERING`, `STATE_PLAYING`, `STATE_PAUSED`, `STATE_CONNECTING`) con posición y duración (oculta duración y seek en transmisiones en vivo).
-  - Acciones estándar (`PLAY`, `PAUSE`, `PLAY_PAUSE`, `STOP`, más `SEEK_TO`, `REWIND`, `FAST_FORWARD` si `canSeek`) y acciones custom con íconos vectoriales propios (`ic_notif_rewind`, `ic_notif_play`, `ic_notif_pause`, `ic_notif_forward`, `ic_notif_stop`, small icon `ic_stat_castly`).
-  - Optimiza `notificationManager.notify` usando `NotificationKey` para no republicar la notificación cada segundo.
-- **Locks de energía y Wi-Fi**:
-  - `PowerManager.PARTIAL_WAKE_LOCK` (`"Castly:cast"`, timeout `4 horas`, renovado automáticamente cada `2 horas` mientras el servicio esté activo).
-  - `WifiManager.WIFI_MODE_FULL_HIGH_PERF` (`"Castly:cast"`) para evitar microcortes con la pantalla apagada. Ambos se liberan en `onDestroy()`.
+- **Tipo de servicio y ciclo de vida**: declarado como `foregroundServiceType="mediaPlayback|mediaProjection"` en el manifest; en casts normales solo se promueve con `FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK` (evita el límite diario de `dataSync` en Android 15+), y **únicamente** cuando `CastManager.startScreenMirror` recibe el permiso `EXTRA_MEDIA_PROJECTION = true` se promueve dinámicamente añadiendo `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` antes de invocar `getMediaProjection()` (requisito obligatorio de Android 14+). Al salir del espejo hacia un cast normal o detenerse, vuelve a `mediaPlayback`. Invoca `promoteToForeground()` en `onCreate()` y `onStartCommand()`, con resguardo `IDLE_STOP_MS = 5_000 ms` + `stopSelfCleanly()`.
+- **Polling SOAP adaptativo y ahorro de energía**: `CastSessionEngine` consulta `GetTransportInfo` / `GetPositionInfo` a `pollIntervalMs = 1_000 ms` mientras el teléfono está activo (`PowerManager.isInteractive`) y el TV está en reproducción/transición, pero baja automáticamente a `idlePollIntervalMs = 4_000 ms` cuando la pantalla está apagada o el TV figura en `PAUSED_PLAYBACK` (escalando también la cadencia de volumen). Además, si `PowerManager.isPowerSaveMode` está activo al iniciar un cast sin resolución fija elegida, limita la calidad automática inicial a `720p` (`powerSaveAutoHeight`).
+- **Canal de notificación y controles**: `"cast_playback"` (`IMPORTANCE_LOW`, sin badge); en transmisión de pantalla (`isScreenMirroring`) muestra `"Transmitiendo pantalla en …"` y expone únicamente la acción `"Detener"`.
+- **Locks de energía y Wi-Fi inteligentes**:
+  - `PowerManager.PARTIAL_WAKE_LOCK` (`"Castly:cast"`, timeout `4 horas`, renovado automáticamente cada `2 horas` solo mientras `isCasting`).
+  - `WifiManager.WIFI_MODE_FULL_HIGH_PERF` (`"Castly:cast"`) mientras reproduce, hace buffering o transmite la pantalla; se relaja automáticamente tras `PAUSE_WIFI_RELAX_MS = 120_000 ms` continuos en pausa y se re-adquiere al instante al presionar Play. Ambos se liberan en `onDestroy()`.
 
 ---
 
@@ -262,7 +275,7 @@ Si falla con `COULD_NOT_PLAY` por `STOPPED`/`NO_MEDIA_PRESENT` sin `ERROR_OCCURR
 - **Qué incluye `toText()`**:
   - Fecha, resultado y diagnóstico principal.
   - Identidad del TV, header `Server`, URL de descripción, MIME types y hasta 40 perfiles `DLNA.ORG_PN` del `Sink`, y `User-Agent` con el que se presentó el TV al pedir el video.
-  - Datos de `phoneInfo(context)`: fabricante/modelo, Android/SDK, versión/paquete/`BUILD_ID`/fecha de instalación, estado Wi-Fi/VPN/datos móviles, banda (2,4 / 5 / 6 GHz), RSSI, `linkSpeed`, IP local y estado de AdBlock. **No lee SSID ni BSSID**, evitando pedir permisos de ubicación.
+  - Datos de `phoneInfo(context)`: fabricante/modelo, Android/SDK, versión/paquete/`BUILD_ID`/fecha de instalación, estado Wi-Fi/VPN/datos móviles, banda (2,4 / 5 / 6 GHz), RSSI, `linkSpeed`, IP local, estado de AdBlock. **No lee SSID ni BSSID**, evitando pedir permisos de ubicación.
   - Datos del video, stream preparado (`Kind`, segmentos, encriptación, discontinuidades, variante, audio aparte/remux, subtítulos) y URL local.
   - Hasta **60 eventos** cronológicos relativos (`+X.X s`), hasta **30 conexiones HTTP** del TV (`Range`, bytes, tiempo al 1er byte, tiempo esperando al origen, tiempo enviando, 1er MB, motivo de cierre) y métricas upstream (segmentos bajados/perdidos, Mbps, hasta **12 errores** de origen).
 - **Árbol de diagnóstico heurístico (`diagnose()`)**: prioriza en orden estricto (1) errores al preparar (DASH, DRM, 401/403 vencido, 404/410), (2) error SOAP (`TV_LOCKED` 705 vs otros), (3) cierres normales, (4) caída de red del teléfono (`PHONE_NETWORK_DROP`), (5) TV sin respuesta (`LOST`), (6) análisis previo a `PLAYING` (`differentSubnets()` /24 si 0 GETs, `tvLeftWithVideoReady` vs 401/403 si 0 bytes, comparación `waitingSourceMs` vs `sendingMs` > 3 s para distinguir origen lento vs Wi-Fi lento vs formato/fMP4), y (7) cortes tras haber reproducido (`laterError` vs `TV_ERROR` vs corte inesperado).

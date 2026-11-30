@@ -154,4 +154,33 @@ class SsdpDescriptorParseTest {
         val otherBase = samsungDescriptor.replace("<device>", "<URLBase>http://10.0.0.9/</URLBase><device>")
         assertNull(SsdpDiscovery.parseDeviceDescription(otherBase, "http://192.168.0.64:9197/dmr", "192.168.0.64"))
     }
+
+    @Test
+    fun `acepta prefijos de namespace, atributos y evita colisiones por prefijo y tags autocerrados`() {
+        val namespaced = """
+            <?xml version="1.0"?>
+            <d:root xmlns:d="urn:schemas-upnp-org:device-1-0">
+              <d:device>
+                <d:friendlyName xml:lang="es">Living NS</d:friendlyName>
+                <d:manufacturer/>
+                <d:manufacturer xml:lang="en">Marca Real</d:manufacturer>
+                <d:modelNameFull>Nombre Largo Incorrecto</d:modelNameFull>
+                <d:modelName>Modelo Exacto</d:modelName>
+                <d:UDN>uuid:ns-tv</d:UDN>
+                <d:serviceList>
+                  <d:service id="avt">
+                    <d:serviceType>urn:schemas-upnp-org:service:AVTransport:1</d:serviceType>
+                    <d:controlURL>/avt_ns</d:controlURL>
+                  </d:service>
+                </d:serviceList>
+              </d:device>
+            </d:root>
+        """.trimIndent()
+        val device = SsdpDiscovery.parseDeviceDescription(namespaced, "http://192.168.0.50:8080/dmr", "192.168.0.50")
+        assertNotNull(device)
+        assertEquals("Living NS", device!!.friendlyName)
+        assertEquals("Marca Real", device.manufacturer)
+        assertEquals("Modelo Exacto", device.modelName)
+        assertEquals("http://192.168.0.50:8080/avt_ns", device.avTransportControlUrl)
+    }
 }

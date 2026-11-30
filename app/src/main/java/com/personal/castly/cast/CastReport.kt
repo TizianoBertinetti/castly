@@ -112,7 +112,7 @@ class CastReport(
         prepareError?.let { return prepareDiagnosis(it) }
         castError?.let {
             if (it == DlnaController.TV_LOCKED) return Diagnosis("El TV quedó trabado", it)
-            return Diagnosis("El TV no aceptó el video", "$it Si vuelve a pasar, probá otro servidor de la página.")
+            return Diagnosis("El TV no aceptó el video", "$it Si vuelve a pasar, probá con otra fuente de la página.")
         }
         when (result) {
             null -> return Diagnosis("Se está mandando", "El video todavía se está mandando al TV.")
@@ -120,7 +120,7 @@ class CastReport(
             REPLACED -> return Diagnosis("Se mandó otro video", "Este envío se cortó porque mandaste otro video.")
             PlaybackWatcher.OTHER_CONTENT -> return Diagnosis("El TV pasó a otra cosa", "Se usó el TV para otra cosa y Castly dejó de mandarle el video.")
         }
-        if (phoneDrops().isNotEmpty()) return Diagnosis(
+        if (phoneDroppedTheStream) return Diagnosis(
             "El Wi-Fi del celular se cortó",
             "El celular perdió el Wi-Fi un instante y se cortó el video que le mandaba al TV. Castly lo retoma solo, pero si se corta seguido " +
                 "es el celular: algunos pierden el Wi-Fi con la pantalla apagada. Para confirmarlo, probá con la pantalla prendida (con el brillo bajo)."
@@ -133,16 +133,16 @@ class CastReport(
     }
 
     private fun prepareDiagnosis(error: String): Diagnosis = when {
-        "DASH" in error -> Diagnosis("Formato que todavía no se puede mandar", "Este servidor usa DASH, que Castly todavía no puede mandar al TV. Probá otro servidor.")
-        "DRM" in error -> Diagnosis("El video está protegido", "Este servidor usa protección anticopia (DRM) y no se puede mandar al TV. Probá otro servidor.")
+        "DASH" in error -> Diagnosis("Formato que todavía no se puede mandar", "Esta fuente usa DASH, que Castly todavía no puede mandar al TV. Probá con otra fuente.")
+        "DRM" in error -> Diagnosis("El video está protegido", "Esta fuente usa protección anticopia (DRM) y no se puede mandar al TV. Probá con otra fuente.")
         httpCode(error) in setOf(401, 403) -> Diagnosis(
             "La página no dejó bajar el video",
-            "Puede que el enlace haya vencido. Volvé a darle play en la página y mandalo de nuevo; si sigue igual, probá otro servidor."
+            "Puede que el enlace haya vencido. Volvé a darle play en la página y mandalo de nuevo; si sigue igual, probá con otra fuente."
         )
-        httpCode(error) in setOf(404, 410) -> Diagnosis("El video ya no está", "La página ya no tiene ese video. Probá otro servidor.")
+        httpCode(error) in setOf(404, 410) -> Diagnosis("El video ya no está", "La página ya no tiene ese video. Probá con otra fuente.")
         else -> Diagnosis(
             "No se pudo abrir el video",
-            "La página no respondió como se esperaba ($error). Fijate que haya internet y probá de nuevo, o probá otro servidor."
+            "La página no respondió como se esperaba ($error). Fijate que haya internet y probá de nuevo, o probá con otra fuente."
         )
     }
 
@@ -168,15 +168,15 @@ class CastReport(
             return when {
                 error != null && httpCode(error) in setOf(401, 403) -> Diagnosis(
                     "La página no entregó el video",
-                    "El TV pidió el video pero la página no lo dejó bajar (HTTP ${httpCode(error)}). Puede que el enlace haya vencido: volvé a darle play en la página y mandalo de nuevo, o probá otro servidor."
+                    "El TV pidió el video pero la página no lo dejó bajar (HTTP ${httpCode(error)}). Puede que el enlace haya vencido: volvé a darle play en la página y mandalo de nuevo, o probá con otra fuente."
                 )
                 tvLeftWithVideoReady -> Diagnosis(
                     "El TV no pudo abrir el video",
-                    "El TV pidió el video y cortó antes de recibirlo. Lo más probable es que no le sirva el formato de este servidor: probá otro."
+                    "El TV pidió el video y cortó antes de recibirlo. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción."
                 )
                 else -> Diagnosis(
                     "La página no entregó el video",
-                    "El TV pidió el video pero la página no mandó nada a tiempo${error?.let { " ($it)" } ?: ""}. Probá de nuevo o con otro servidor."
+                    "El TV pidió el video pero la página no mandó nada a tiempo${error?.let { " ($it)" } ?: ""}. Probá de nuevo o con otra fuente."
                 )
             }
         }
@@ -185,16 +185,16 @@ class CastReport(
         return when {
             waiting > sending && waiting > SLOW_MS -> Diagnosis(
                 "La página mandaba el video muy lento",
-                "Al TV se le mandaron ${size(bytes)}, pero la página entregaba el video más despacio de lo que el TV necesita para arrancar. Probá otro servidor."
+                "Al TV se le mandaron ${size(bytes)}, pero la página entregaba el video más despacio de lo que el TV necesita para arrancar. Probá con otra fuente."
             )
             sending > waiting && sending > SLOW_MS -> Diagnosis(
                 "El video no le llegaba bien al TV",
-                "El celular tenía el video pero el TV lo recibía muy despacio (en total se le mandaron ${size(bytes)}). Puede ser el Wi-Fi del TV: acercá el celular y el TV al router o conectá el TV por cable. Si así tampoco anda, el TV no puede con el formato de este servidor: probá otro."
+                "El celular tenía el video pero el TV lo recibía muy despacio (en total se le mandaron ${size(bytes)}). Puede ser el Wi-Fi del TV: acercá el celular y el TV al router o conectá el TV por cable. Si así tampoco anda, el TV no puede con el formato de esta fuente: probá con otra opción."
             )
             else -> Diagnosis(
                 "El TV no pudo abrir el video",
-                "Al TV se le mandaron ${size(bytes)} de video pero no lo pudo reproducir. Lo más probable es que no le sirva el formato de este servidor: probá otro." +
-                    if (stream?.kind == MediaStreamServer.Kind.HLS_FMP4) " Este servidor manda el video como MP4 fragmentado, que muchos TVs no abren." else ""
+                "Al TV se le mandaron ${size(bytes)} de video pero no lo pudo reproducir. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción." +
+                    if (stream?.kind == MediaStreamServer.Kind.HLS_FMP4) " Esta fuente manda el video como MP4 fragmentado, que muchos TVs no abren." else ""
             )
         }
     }
@@ -204,11 +204,11 @@ class CastReport(
         return when {
             laterError != null -> Diagnosis(
                 "La página dejó de mandar el video",
-                "Se vio un rato y después la página dejó de entregar el video ($laterError). Volvé a darle play en la página y mandalo de nuevo, o probá otro servidor."
+                "Se vio un rato y después la página dejó de entregar el video ($laterError). Volvé a darle play en la página y mandalo de nuevo, o probá con otra fuente."
             )
             result == PlaybackWatcher.TV_ERROR -> Diagnosis(
                 "El TV cortó por un error",
-                "El TV empezó a reproducir pero después dio un error. Si pasa siempre en el mismo momento, probá otro servidor."
+                "El TV empezó a reproducir pero después dio un error. Si pasa siempre en el mismo momento, probá con otra fuente."
             )
             else -> Diagnosis(
                 "El TV dejó de reproducir",
@@ -351,7 +351,9 @@ class CastReport(
             MediaStreamServer.Kind.HLS_TS -> "HLS convertido a MPEG-TS continuo"
             MediaStreamServer.Kind.HLS_FMP4 -> "HLS fMP4 convertido a MP4 fragmentado continuo"
             MediaStreamServer.Kind.PROGRESSIVE -> "MP4 por el celular (proxy con Range)"
+            MediaStreamServer.Kind.LOCAL_FILE -> "Archivo local del teléfono (con Range)"
             MediaStreamServer.Kind.WEBSOCKET_TS -> "MPEG-TS de un WebSocket reenviado como TS continuo"
+            MediaStreamServer.Kind.SCREEN_MIRROR -> "Pantalla del teléfono en vivo (H.264 en MPEG-TS)"
         }
 
         private fun shorten(text: String) = if (text.length <= MAX_URL) text else text.take(MAX_URL) + "…"

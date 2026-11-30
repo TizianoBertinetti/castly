@@ -1,7 +1,10 @@
 package com.personal.castly.ui.home
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,79 +15,116 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
 import com.personal.castly.cast.CastManager
-import com.personal.castly.cast.SsdpDiscovery
+import com.personal.castly.core.sniffer.StreamType
+import com.personal.castly.core.sniffer.VideoUrl
+import com.personal.castly.core.stream.LocalMediaReader
+import com.personal.castly.data.db.FavoriteCategory
+import com.personal.castly.data.db.FavoriteEntity
+import com.personal.castly.data.favicons.FaviconStore
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastHistoryEntry
 import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.ui.cast.CastDeviceSheet
+import com.personal.castly.ui.cast.CastQueueSheet
+import com.personal.castly.ui.cast.ScreenMirrorSheet
+import com.personal.castly.ui.cast.WebReceiverSheet
+import com.personal.castly.ui.iptv.IptvSheet
+import com.personal.castly.ui.theme.Castly
+import com.personal.castly.ui.theme.tabular
+import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.personal.castly.data.db.FavoriteCategory
-import com.personal.castly.data.db.FavoriteEntity
-import com.personal.castly.data.settings.AppSettings
-import com.personal.castly.ui.theme.BrandTitle
-import com.personal.castly.ui.theme.Castly
-import com.personal.castly.ui.theme.themedHeader
 
 /**
- * Inicio: encabezado rojinegro, barra para buscar o pegar un link y los sitios guardados.
+ * Inicio: encabezado, barra para buscar o pegar un link y los sitios guardados.
  * @param onOpenUrl abre el navegador; null = página de inicio del buscador.
  */
 @Composable
@@ -97,75 +137,244 @@ fun HomeScreen(
     val hasAnyFavorite by viewModel.hasAnyFavorite.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
+    var siteToEdit by remember { mutableStateOf<FavoriteEntity?>(null) }
     var siteToDelete by remember { mutableStateOf<FavoriteEntity?>(null) }
     val recent by CastHistory.entries.collectAsStateWithLifecycle()
+    val queue by CastQueue.items.collectAsStateWithLifecycle()
+    val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
+    val webReceiverState by CastManager.webReceiverState.collectAsStateWithLifecycle()
     var recastPending by remember { mutableStateOf<CastHistoryEntry?>(null) }
     var recastFromStart by remember { mutableStateOf(false) }
-    val context = LocalContext.current
+    var queueStartPending by remember { mutableStateOf<VideoUrl?>(null) }
+    var directVideoPending by remember { mutableStateOf<VideoUrl?>(null) }
+    var showIptvSheet by remember { mutableStateOf(false) }
+    var showScreenMirrorSheet by remember { mutableStateOf(false) }
+    var showWebReceiverSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var recastChecking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    // Volver a mandar: directo a la última TV si está prendida; si no, elegir
-    fun recast(entry: CastHistoryEntry, fromStart: Boolean = false) {
+    val context = LocalContext.current
+    val pickLocalVideo = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
-            if (device == null) {
-                recastPending = entry
-                recastFromStart = fromStart
+            val source = withContext(Dispatchers.IO) {
+                LocalMediaReader.persistReadPermission(context, uri)
+                LocalMediaReader.openMediaSource(context, uri.toString())
+            }
+            if (source == null) {
+                onShowSnackbar("No se pudo abrir ese archivo de video")
             } else {
-                CastManager.startRecast(device, entry, fromStart)
-                onShowSnackbar("Enviando a ${device.friendlyName}")
+                directVideoPending = VideoUrl(
+                    url = uri.toString(),
+                    type = StreamType.MP4,
+                    title = source.displayName ?: "Video del teléfono"
+                )
             }
         }
     }
 
+    fun castDirectVideo(video: VideoUrl) {
+        if (recastChecking || recastPending != null || queueStartPending != null || directVideoPending != null) return
+        scope.launch {
+            recastChecking = true
+            try {
+                val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
+                if (device == null) {
+                    directVideoPending = video
+                } else {
+                    CastManager.startCast(device, video)
+                    onShowSnackbar("Enviando a ${device.friendlyName}")
+                }
+            } finally {
+                recastChecking = false
+            }
+        }
+    }
+
+    // Volver a mandar: directo a la última TV si está prendida; si no, elegir
+    fun recast(entry: CastHistoryEntry, fromStart: Boolean = false) {
+        if (recastChecking || recastPending != null || queueStartPending != null || directVideoPending != null) return
+        scope.launch {
+            recastChecking = true
+            try {
+                val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
+                if (device == null) {
+                    recastPending = entry
+                    recastFromStart = fromStart
+                } else {
+                    CastManager.startRecast(device, entry, fromStart)
+                    onShowSnackbar("Enviando a ${device.friendlyName}")
+                }
+            } finally {
+                recastChecking = false
+            }
+        }
+    }
+
+    fun startSavedQueue(item: VideoUrl? = null) {
+        val head = item ?: queue.firstOrNull() ?: return
+        if (recastChecking || recastPending != null || queueStartPending != null || directVideoPending != null) return
+        scope.launch {
+            recastChecking = true
+            try {
+                val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
+                if (device == null) {
+                    queueStartPending = head
+                } else {
+                    val popped = CastQueue.take(head) ?: return@launch
+                    CastManager.startQueued(device, popped)
+                    onShowSnackbar("Enviando a ${device.friendlyName}")
+                }
+            } finally {
+                recastChecking = false
+            }
+        }
+    }
+
+    fun queueMessage(video: VideoUrl): String = when (val size = CastQueue.add(video)) {
+        CastQueue.DUPLICATE -> "Ya está en la cola"
+        CastQueue.FULL -> "La cola está llena (máximo ${CastQueue.MAX_ITEMS} videos)"
+        else -> "Agregado a la cola ($size en espera)"
+    }
+
+    fun queueRecent(entry: CastHistoryEntry) {
+        onShowSnackbar(queueMessage(entry.toVideoUrl()))
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        HomeHeader()
-
-        SearchBar(
-            onSubmit = { input -> AppSettings.resolveInput(input)?.let(onOpenUrl) },
-            onOpenBrowser = { onOpenUrl(null) },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        HomeHeader(
+            isWebReceiverConnected = webReceiverState.connected != null,
+            onOpenWebReceiver = { showWebReceiverSheet = true },
+            onPickLocalVideo = { pickLocalVideo.launch(arrayOf("video/*")) },
+            onOpenIptv = { showIptvSheet = true },
+            onOpenScreenMirror = { showScreenMirrorSheet = true }
         )
-
-        if (recent.isNotEmpty()) {
-            RecentCastsRow(
-                entries = recent,
-                onRecast = { recast(it) },
-                onRecastFromStart = { recast(it, fromStart = true) },
-                onQueue = { entry ->
-                    val size = CastQueue.add(entry.toVideoUrl())
-                    onShowSnackbar(if (size < 0) "Ya está en la cola" else "Agregado a la cola ($size en espera)")
-                },
-                onOpenPage = { entry -> entry.pageUrl?.let(onOpenUrl) },
-                onRemove = CastHistory::remove
+        if (recastChecking) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = MaterialTheme.colorScheme.primary
             )
         }
 
+        val hasQueue = queue.isNotEmpty()
         when (hasAnyFavorite) {
-            null -> Unit // todavía cargando la base
-            false -> EmptyFavorites(
-                onOpenSearch = { onOpenUrl(null) },
-                onAdd = { showAddDialog = true },
-                modifier = Modifier.weight(1f)
-            )
-            true -> {
-                CategoryChipsRow(
-                    selectedCategory = selectedCategory,
-                    onCategorySelected = viewModel::selectCategory
+            null -> {
+                SearchBar(
+                    onSubmit = { input -> AppSettings.resolveInput(input)?.let(onOpenUrl) },
+                    onOpenBrowser = { onOpenUrl(null) },
+                    modifier = Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
+            }
+            false -> {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                ) {
+                    SearchBar(
+                        onSubmit = { input -> AppSettings.resolveInput(input)?.let(onOpenUrl) },
+                        onOpenBrowser = { onOpenUrl(null) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                    if (recent.isNotEmpty() || hasQueue) {
+                        ContinueWatchingHeader(
+                            hasRecent = recent.isNotEmpty(),
+                            queueCount = queue.size,
+                            isCasting = castSession.isCasting,
+                            busy = recastChecking,
+                            onOpenQueue = { showQueueSheet = true },
+                            onPlayQueue = { startSavedQueue() },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (recent.isNotEmpty()) {
+                        RecentCastsRow(
+                            entries = recent,
+                            onRecast = { recast(it) },
+                            onRecastFromStart = { recast(it, fromStart = true) },
+                            onQueue = ::queueRecent,
+                            onOpenPage = { entry -> entry.pageUrl?.let(onOpenUrl) },
+                            onRemove = CastHistory::remove,
+                            showTitle = false
+                        )
+                    }
+                    EmptyFavorites(
+                        onOpenSearch = { onOpenUrl(null) },
+                        onAdd = { showAddDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            true -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 100.dp),
-                    contentPadding = PaddingValues(16.dp),
+                    columns = GridCells.Adaptive(minSize = 152.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) {
-                    itemsIndexed(favorites, key = { _, site -> site.id }) { index, site ->
+                    item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
+                        SearchBar(
+                            onSubmit = { input -> AppSettings.resolveInput(input)?.let(onOpenUrl) },
+                            onOpenBrowser = { onOpenUrl(null) }
+                        )
+                    }
+                    if (recent.isNotEmpty() || hasQueue) {
+                        item(key = "continueHeader", span = { GridItemSpan(maxLineSpan) }) {
+                            ContinueWatchingHeader(
+                                hasRecent = recent.isNotEmpty(),
+                                queueCount = queue.size,
+                                isCasting = castSession.isCasting,
+                                busy = recastChecking,
+                                onOpenQueue = { showQueueSheet = true },
+                                onPlayQueue = { startSavedQueue() }
+                            )
+                        }
+                    }
+                    if (recent.isNotEmpty()) {
+                        item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
+                            RecentCastsRow(
+                                entries = recent,
+                                onRecast = { recast(it) },
+                                onRecastFromStart = { recast(it, fromStart = true) },
+                                onQueue = ::queueRecent,
+                                onOpenPage = { entry -> entry.pageUrl?.let(onOpenUrl) },
+                                onRemove = CastHistory::remove,
+                                horizontalPadding = 0.dp,
+                                showTitle = false
+                            )
+                        }
+                    }
+                    item(key = "sitesTitle", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            text = "Mis sitios",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
+                        CategoryChipsRow(
+                            selectedCategory = selectedCategory,
+                            onCategorySelected = viewModel::selectCategory,
+                            horizontalPadding = 0.dp
+                        )
+                    }
+                    items(favorites, key = { site -> site.id }) { site ->
                         SiteCard(
                             site = site,
-                            redInitial = index % 2 == 0,
                             onClick = { onOpenUrl(site.url) },
-                            onLongClick = { siteToDelete = site }
+                            onEdit = { siteToEdit = site },
+                            onDelete = { siteToDelete = site }
                         )
                     }
                     item(key = "add") {
@@ -188,7 +397,10 @@ fun HomeScreen(
                 }) { Text("Eliminar") }
             },
             dismissButton = {
-                TextButton(onClick = { siteToDelete = null }) { Text("Cancelar") }
+                TextButton(
+                    onClick = { siteToDelete = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Castly.colors.accentText)
+                ) { Text("Cancelar") }
             }
         )
     }
@@ -198,15 +410,81 @@ fun HomeScreen(
             videoUrl = entry.toVideoUrl(),
             pageTitle = entry.title,
             onDeviceSelected = { deviceId, choice ->
-                SsdpDiscovery.getDevice(deviceId)?.let { CastManager.startRecast(it, entry, recastFromStart, choice) }
+                CastManager.getDevice(deviceId)?.let { CastManager.startRecast(it, entry, recastFromStart, choice) }
                 recastPending = null
             },
             onDismiss = { recastPending = null }
         )
     }
 
+    queueStartPending?.let { head ->
+        CastDeviceSheet(
+            videoUrl = head,
+            pageTitle = head.title,
+            onDeviceSelected = { deviceId, choice ->
+                CastManager.getDevice(deviceId)?.let { device ->
+                    val popped = CastQueue.take(head) ?: head
+                    CastManager.startQueued(device, popped, choice)
+                }
+                queueStartPending = null
+            },
+            onDismiss = { queueStartPending = null }
+        )
+    }
+
+    directVideoPending?.let { pendingVideo ->
+        CastDeviceSheet(
+            videoUrl = pendingVideo,
+            pageTitle = pendingVideo.title,
+            onDeviceSelected = { deviceId, choice ->
+                CastManager.getDevice(deviceId)?.let { device ->
+                    CastManager.startCast(device, pendingVideo, choice)
+                }
+                directVideoPending = null
+            },
+            onDismiss = { directVideoPending = null }
+        )
+    }
+
+    if (showIptvSheet) {
+        IptvSheet(
+            onCastChannel = { channelVideo ->
+                showIptvSheet = false
+                castDirectVideo(channelVideo)
+            },
+            onQueueChannel = ::queueMessage,
+            onDismiss = { showIptvSheet = false }
+        )
+    }
+
+    if (showScreenMirrorSheet) {
+        ScreenMirrorSheet(
+            onStarted = { deviceName -> onShowSnackbar("Transmitiendo pantalla en $deviceName") },
+            onDismiss = { showScreenMirrorSheet = false }
+        )
+    }
+
+    if (showWebReceiverSheet) {
+        WebReceiverSheet(
+            onDismiss = { showWebReceiverSheet = false }
+        )
+    }
+
+    if (showQueueSheet) {
+        CastQueueSheet(
+            isCasting = castSession.isCasting,
+            onPlayItem = { video ->
+                if (castSession.isCasting) CastManager.playFromQueue(video) else startSavedQueue(video)
+            },
+            onPlayNext = {
+                if (castSession.isCasting) CastManager.playNext() else startSavedQueue()
+            },
+            onDismiss = { showQueueSheet = false }
+        )
+    }
+
     if (showAddDialog) {
-        AddSiteDialog(
+        SiteDialog(
             onConfirm = { title, url, category ->
                 viewModel.addFavorite(title, url, category)
                 showAddDialog = false
@@ -214,28 +492,212 @@ fun HomeScreen(
             onDismiss = { showAddDialog = false }
         )
     }
+
+    siteToEdit?.let { editing ->
+        SiteDialog(
+            initial = editing,
+            onConfirm = { title, url, category ->
+                viewModel.updateFavorite(editing, title, url, category)
+                siteToEdit = null
+            },
+            onDismiss = { siteToEdit = null }
+        )
+    }
 }
 
 @Composable
-private fun HomeHeader() {
-    Column {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .themedHeader()
-                .statusBarsPadding()
-                .height(104.dp)
-                .padding(horizontal = 18.dp, vertical = 14.dp)
-        ) {
-            Text("CASTLY", style = BrandTitle, color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.align(Alignment.TopStart))
-            SplashText(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp))
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(if (Castly.colors.hasSplitHeader) MaterialTheme.colorScheme.primary else Castly.colors.primaryPressed)
+private fun ContinueWatchingHeader(
+    hasRecent: Boolean,
+    queueCount: Int,
+    isCasting: Boolean,
+    busy: Boolean,
+    onOpenQueue: () -> Unit,
+    onPlayQueue: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = if (hasRecent) "Seguir viendo" else "Cola de reproducción",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
         )
+        if (queueCount > 0) {
+            Surface(
+                onClick = onOpenQueue,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Cola ($queueCount)",
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            if (!isCasting) {
+                Surface(
+                    onClick = { if (!busy) onPlayQueue() },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "Reproducir",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeader(
+    isWebReceiverConnected: Boolean,
+    onOpenWebReceiver: () -> Unit,
+    onPickLocalVideo: () -> Unit,
+    onOpenIptv: () -> Unit,
+    onOpenScreenMirror: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Cast,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Castly",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                SplashText()
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    onClick = onOpenWebReceiver,
+                    shape = CircleShape,
+                    color = if (isWebReceiverConnected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isWebReceiverConnected) MaterialTheme.colorScheme.primary else Castly.colors.divider
+                    ),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.QrCode2,
+                            contentDescription = "Receptor web por QR",
+                            tint = if (isWebReceiverConnected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                Castly.colors.accentText
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenScreenMirror,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, Castly.colors.divider),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ScreenShare,
+                            contentDescription = "Transmitir pantalla",
+                            tint = Castly.colors.accentText,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onPickLocalVideo,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, Castly.colors.divider),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.FolderOpen,
+                            contentDescription = "Video del celular",
+                            tint = Castly.colors.accentText,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenIptv,
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, Castly.colors.divider),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = "Listas IPTV",
+                            tint = Castly.colors.accentText,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = Castly.colors.divider)
     }
 }
 
@@ -248,12 +710,18 @@ private fun SearchBar(
     var text by remember { mutableStateOf("") }
     val focusManager = LocalFocusManager.current
 
+    fun submitCurrent() {
+        focusManager.clearFocus()
+        onSubmit(text)
+        text = ""
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(CircleShape)
             .background(Castly.colors.field)
-            .border(1.dp, Castly.colors.fieldBorder, CircleShape)
+            .border(1.dp, Castly.colors.divider, CircleShape)
             .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -261,7 +729,7 @@ private fun SearchBar(
         Spacer(modifier = Modifier.width(10.dp))
         Box(modifier = Modifier.weight(1f).padding(vertical = 14.dp)) {
             if (text.isEmpty()) {
-                Text("Buscá o pegá un link", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text("Buscá o pegá un enlace…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
             BasicTextField(
                 value = text,
@@ -270,16 +738,21 @@ private fun SearchBar(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                keyboardActions = KeyboardActions(onGo = {
-                    focusManager.clearFocus()
-                    onSubmit(text)
-                    text = ""
-                }),
+                keyboardActions = KeyboardActions(onGo = { submitCurrent() }),
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        IconButton(onClick = onOpenBrowser) {
-            Icon(Icons.Default.Language, contentDescription = "Abrir el navegador", tint = MaterialTheme.colorScheme.onSurface)
+        if (text.isNotBlank()) {
+            IconButton(onClick = { text = "" }) {
+                Icon(Icons.Default.Close, contentDescription = "Borrar búsqueda", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { submitCurrent() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Ir", tint = Castly.colors.accentText)
+            }
+        } else {
+            IconButton(onClick = onOpenBrowser) {
+                Icon(Icons.Default.Language, contentDescription = "Abrir el navegador", tint = MaterialTheme.colorScheme.onSurface)
+            }
         }
     }
 }
@@ -287,11 +760,12 @@ private fun SearchBar(
 @Composable
 private fun CategoryChipsRow(
     selectedCategory: FavoriteCategory?,
-    onCategorySelected: (FavoriteCategory?) -> Unit
+    onCategorySelected: (FavoriteCategory?) -> Unit,
+    horizontalPadding: Dp = 16.dp
 ) {
     val options = listOf<FavoriteCategory?>(null) + FavoriteCategory.entries
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
+        contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(options, key = { it?.name ?: "all" }) { category ->
@@ -318,58 +792,130 @@ private fun CategoryChipsRow(
 @Composable
 private fun SiteCard(
     site: FavoriteEntity,
-    redInitial: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .aspectRatio(0.9f)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Borrar sitio")
-    ) {
-        Column(
+    var menu by remember { mutableStateOf(false) }
+    val shortHost = remember(site.url) {
+        AppSettings.normalizeSiteHost(site.url) ?: site.url.removePrefix("https://").removePrefix("http://")
+    }
+
+    Box {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, Castly.colors.divider),
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(if (redInitial) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = site.title.trim().take(1).uppercase().ifEmpty { "?" },
-                    style = BrandTitle.copy(fontSize = MaterialTheme.typography.titleLarge.fontSize),
-                    color = if (redInitial) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.background
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 62.dp)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { menu = true },
+                    onLongClickLabel = "Opciones de ${site.title}"
                 )
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SiteFaviconBadge(url = site.url, title = site.title)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = site.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = shortHost,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { menu = true },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Opciones de ${site.title}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = site.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text("Editar") },
+                onClick = { menu = false; onEdit() }
+            )
+            DropdownMenuItem(
+                text = { Text("Eliminar") },
+                onClick = { menu = false; onDelete() }
             )
         }
-        IconButton(
-            onClick = onLongClick,
+    }
+}
+
+private val FALLBACK_AVATAR_COLORS = listOf(
+    Color(0xFF1E64E8),
+    Color(0xFF15803D),
+    Color(0xFF4338CA),
+    Color(0xFF0891B2),
+    Color(0xFFB45309),
+    Color(0xFF6D28D9)
+)
+
+@Composable
+private fun SiteFaviconBadge(url: String, title: String) {
+    val faviconVersion by FaviconStore.version.collectAsStateWithLifecycle()
+    val cachedBitmap = remember(url, faviconVersion) { FaviconStore.getCached(url) }
+    LaunchedEffect(url) {
+        if (FaviconStore.getCached(url) == null) {
+            FaviconStore.fetchIfMissing(url)
+        }
+    }
+
+    if (cachedBitmap != null) {
+        Box(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(32.dp)
-                .padding(4.dp)
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+                .border(BorderStroke(0.5.dp, Castly.colors.divider), CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = "Opciones de ${site.title}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
+            Image(
+                bitmap = cachedBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+            )
+        }
+    } else {
+        val keyHash = (AppSettings.normalizeSiteHost(url) ?: url).hashCode()
+        val bg = FALLBACK_AVATAR_COLORS[abs(keyHash) % FALLBACK_AVATAR_COLORS.size]
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(bg),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = title.trim().take(1).uppercase().ifEmpty { "?" },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
             )
         }
     }
@@ -377,26 +923,37 @@ private fun SiteCard(
 
 @Composable
 private fun AddSiteCard(onClick: () -> Unit) {
-    Column(
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
-            .aspectRatio(0.9f)
-            .clip(RoundedCornerShape(16.dp))
-            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 62.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = "Agregar sitio",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Spacer(modifier = Modifier.height(10.dp))
-        Text("Agregar", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -427,32 +984,38 @@ private fun EmptyFavorites(
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(24.dp))
-        run {
-            Button(onClick = onOpenSearch) {
-                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Abrir el buscador", fontWeight = FontWeight.SemiBold)
-            }
+        Button(onClick = onOpenSearch) {
+            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Abrir el buscador", fontWeight = FontWeight.SemiBold)
         }
         TextButton(onClick = onAdd) { Text("Agregar a mano", color = MaterialTheme.colorScheme.onSurface) }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AddSiteDialog(
+private fun SiteDialog(
+    initial: FavoriteEntity? = null,
     onConfirm: (title: String, url: String, category: FavoriteCategory) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(FavoriteCategory.PELICULAS) }
+    var title by remember(initial) { mutableStateOf(initial?.title.orEmpty()) }
+    var url by remember(initial) { mutableStateOf(initial?.url.orEmpty()) }
+    var category by remember(initial) { mutableStateOf(initial?.category ?: FavoriteCategory.PELICULAS) }
     var showCategoryMenu by remember { mutableStateOf(false) }
+
+    val domainPart = url.trim().removePrefix("https://").removePrefix("http://")
+    val validUrl = domainPart.contains('.') && !domainPart.contains(' ')
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Agregar sitio") },
+        title = { Text(if (initial == null) "Agregar sitio" else "Editar sitio") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -469,20 +1032,21 @@ private fun AddSiteDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Box {
+                ExposedDropdownMenuBox(
+                    expanded = showCategoryMenu,
+                    onExpandedChange = { showCategoryMenu = it }
+                ) {
                     OutlinedTextField(
                         value = category.displayName,
                         onValueChange = {},
                         label = { Text("Categoría") },
                         readOnly = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Box(
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showCategoryMenu) },
                         modifier = Modifier
-                            .matchParentSize()
-                            .clickable { showCategoryMenu = true }
+                            .fillMaxWidth()
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                     )
-                    DropdownMenu(
+                    ExposedDropdownMenu(
                         expanded = showCategoryMenu,
                         onDismissRequest = { showCategoryMenu = false }
                     ) {
@@ -502,11 +1066,14 @@ private fun AddSiteDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(title, url, category) },
-                enabled = title.isNotBlank() && url.removePrefix("https://").removePrefix("http://").contains('.')
-            ) { Text("Agregar") }
+                enabled = title.isNotBlank() && validUrl
+            ) { Text(if (initial == null) "Agregar" else "Guardar") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar") }
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = Castly.colors.accentText)
+            ) { Text("Cancelar") }
         }
     )
 }

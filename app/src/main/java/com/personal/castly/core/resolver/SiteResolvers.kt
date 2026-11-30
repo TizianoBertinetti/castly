@@ -4,6 +4,7 @@ import com.personal.castly.core.resolver.PageVideoResolver.ResolveException
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.SubtitleTrack
 import com.personal.castly.core.sniffer.VideoUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -90,9 +91,15 @@ internal object DailymotionResolver {
  */
 internal object VimeoResolver {
 
+    internal fun safeReferer(pageUrl: String): String {
+        if (pageUrl.contains("player.vimeo.com", ignoreCase = true)) return "https://vimeo.com/"
+        val asciiUrl = pageUrl.trim().toHttpUrlOrNull()?.toString() ?: return "https://vimeo.com/"
+        return if (asciiUrl.all { it.code in 0x20..0x7E && it.code != 0x7F }) asciiUrl else "https://vimeo.com/"
+    }
+
     fun resolve(id: String, pageUrl: String): VideoUrl? {
         // Los videos embebidos solo se dejan ver desde la página que los embebe
-        val referer = if (pageUrl.contains("player.vimeo.com")) "https://vimeo.com/" else pageUrl
+        val referer = safeReferer(pageUrl)
         val request = Request.Builder()
             .url("https://player.vimeo.com/video/$id/config")
             .header("User-Agent", PlayerJson.USER_AGENT)

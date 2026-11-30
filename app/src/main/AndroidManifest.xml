@@ -14,6 +14,9 @@
     <!-- mediaPlayback y no dataSync: en Android 15 dataSync tiene un límite de 6 h por día -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Opcional: solo se pide al usuario si activa audio interno al transmitir pantalla (Android 10+) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- El celular es el servidor del video: con la pantalla apagada el CPU no se puede dormir -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -31,9 +34,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Castly"
         android:hardwareAccelerated="true"
-        android:usesCleartextTraffic="true">
+        android:networkSecurityConfig="@xml/network_security_config">
 
-        <!-- usesCleartextTraffic=true necesario para sitios HTTP (algunos streams usan HTTP) -->
+        <!-- network_security_config mantiene HTTP en LAN/navegador general y exige HTTPS en los endpoints conocidos -->
 
         <activity
             android:name=".MainActivity"
@@ -52,12 +55,25 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- "Compartir" un video del teléfono desde Galería, WhatsApp o Telegram. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <!-- "Abrir con" sobre un archivo de video local (content:// o file://). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="video/*" />
+                <data android:scheme="file" android:mimeType="video/*" />
+            </intent-filter>
         </activity>
 
         <!-- ── Cast: servidor del stream + controles en notificación/pantalla bloqueada ── -->
         <service
             android:name=".cast.CastPlaybackService"
-            android:foregroundServiceType="mediaPlayback"
+            android:foregroundServiceType="mediaPlayback|mediaProjection"
             android:exported="false" />
 
     </application>

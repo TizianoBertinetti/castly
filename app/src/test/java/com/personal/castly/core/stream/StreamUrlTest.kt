@@ -24,4 +24,40 @@ class StreamUrlTest {
         assertNull(MediaStreamServer.sessionIdOf("/stream.ts"))
         assertNull(MediaStreamServer.sessionIdOf("/a/b/stream.ts"))
     }
+
+    @Test
+    fun parseHttpByteRangeAndLocalExtensionWorkForAllEdgeCases() {
+        assertEquals(MediaStreamServer.ByteRangeResult.None, MediaStreamServer.parseHttpByteRange(null, 100L))
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Valid(10L, 29L),
+            MediaStreamServer.parseHttpByteRange("bytes=10-29", 100L)
+        )
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Valid(50L, 99L),
+            MediaStreamServer.parseHttpByteRange("bytes=50-", 100L)
+        )
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Valid(90L, 99L),
+            MediaStreamServer.parseHttpByteRange("bytes=-10", 100L)
+        )
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Valid(0L, 99L),
+            MediaStreamServer.parseHttpByteRange("bytes=-500", 100L)
+        )
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Unsatisfiable,
+            MediaStreamServer.parseHttpByteRange("bytes=100-", 100L)
+        )
+        assertEquals(
+            MediaStreamServer.ByteRangeResult.Unsatisfiable,
+            MediaStreamServer.parseHttpByteRange("bytes=30-10", 100L)
+        )
+        assertEquals("mkv", LocalMediaReader.fileExtensionForMime("video/x-matroska", "clip.bin"))
+        assertEquals("webm", LocalMediaReader.fileExtensionForMime(null, "clip.WEBM"))
+        assertEquals("mp4", LocalMediaReader.fileExtensionForMime("application/octet-stream", "sin_ext"))
+
+        val localSession = MediaStreamServer.Session("loc99", MediaStreamServer.Kind.LOCAL_FILE, "content://v/1", emptyMap(), contentType = "video/x-matroska")
+        assertTrue(MediaStreamServer.urlFor(localSession).endsWith("/loc99/video.mkv"))
+        assertFalse(localSession.isHls)
+    }
 }

@@ -44,7 +44,9 @@ object DlnaController {
     data class SoapResponse(val httpCode: Int, val body: String) {
         val isOk: Boolean get() = httpCode in 200..299
         /** Código de error UPnP (701, 714, 716...) si el TV contestó con un SOAP Fault. */
-        val upnpError: Int? get() = Regex("""<errorCode>\s*(\d+)\s*</errorCode>""").find(body)?.groupValues?.get(1)?.toIntOrNull()
+        val upnpError: Int?
+            get() = Regex("""<(?:\w+:)?errorCode(?:\s[^>]*)?>\s*(\d+)\s*</(?:\w+:)?errorCode>""")
+                .find(body)?.groupValues?.get(1)?.toIntOrNull()
         val errorDescription: String? get() = value("errorDescription")
 
         /** Valor de un argumento de salida, sin prefijo de namespace y desescapado. */
@@ -68,21 +70,29 @@ object DlnaController {
 
     data class TransportInfo(val state: String, val status: String)
 
-    data class PositionInfo(val positionMs: Long, val durationMs: Long, val trackUri: String?)
+    data class PositionInfo(val positionMs: Long?, val durationMs: Long?, val trackUri: String?)
 
     fun escapeXml(text: String?): String {
         if (text == null) return ""
-        return text
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
+        return buildString(text.length) {
+            for (ch in text) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&apos;")
+                    '\t', '\n', '\r' -> append(ch)
+                    // XML 1.0 prohíbe el resto de los caracteres de control (< 0x20) y U+FFFE/U+FFFF
+                    else -> if (ch.code >= 0x20 && ch != '\uFFFE' && ch != '\uFFFF') append(ch)
+                }
+            }
+        }
     }
 
     fun unescapeXml(text: String): String {
         if ('&' !in text) return text
-        return Regex("""&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""").replace(text) { m ->
+        return Regex("""&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""").replace(text) { m ->
             when (val entity = m.groupValues[1]) {
                 "amp" -> "&"
                 "lt" -> "<"
@@ -90,8 +100,9 @@ object DlnaController {
                 "quot" -> "\""
                 "apos" -> "'"
                 else -> {
-                    val code = if (entity.startsWith("#x")) entity.substring(2).toIntOrNull(16) else entity.substring(1).toIntOrNull()
-                    code?.let { String(Character.toChars(it)) } ?: m.value
+                    val code = if (entity.startsWith("#x", ignoreCase = true)) entity.substring(2).toIntOrNull(16)
+                    else entity.substring(1).toIntOrNull()
+                    code?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
                 }
             }
         }
@@ -229,6 +240,10 @@ object DlnaController {
             delay(500)
         }
         trace("Estado antes de Play: ${loaded?.let { "${it.state} / ${it.status}" } ?: "sin respuesta"}")
+        if (loaded?.state == "PLAYING") {
+            trace("El TV ya está reproduciendo tras SetAVTransportURI")
+            return@withContext CastResult.Ok
+        }
 
         // 4. Play, reintentando mientras el TV siga ocupado (701)
         var play = SoapResponse(0, "")
@@ -330,8 +345,8 @@ object DlnaController {
         val response = sendCommand(device.avTransportControlUrl, "GetPositionInfo", action("GetPositionInfo"), POLL_TIMEOUT_MS)
         if (!response.isOk) return null
         return PositionInfo(
-            parseUpnpTime(response.value("RelTime")),
-            parseUpnpTime(response.value("TrackDuration")),
+            parseUpnpTimeOrNull(response.value("RelTime")),
+            parseUpnpTimeOrNull(response.value("TrackDuration")),
             response.value("TrackURI")?.takeIf { it.isNotBlank() }
         )
     }
@@ -369,13 +384,43 @@ object DlnaController {
         ).isOk
     }
 
-    /** "H:MM:SS", "HH:MM:SS.mmm" o "NOT_IMPLEMENTED" -> milisegundos (0 si no se puede leer). */
-    fun parseUpnpTime(value: String?): Long {
-        val parts = value?.trim()?.split(":") ?: return 0L
-        if (parts.size != 3) return 0L
-        val h = parts[0].toLongOrNull() ?: return 0L
-        val m = parts[1].toLongOrNull() ?: return 0L
-        val s = parts[2].toDoubleOrNull() ?: return 0L
+    suspend fun getMute(device: DiscoveredDevice): Boolean? {
+        if (device.renderingControlUrl.isBlank()) return null
+        val response = sendCommand(
+            device.renderingControlUrl, "GetMute",
+            action("GetMute", RENDERING_CONTROL_NS, "<Channel>Master</Channel>"), POLL_TIMEOUT_MS, RENDERING_CONTROL_NS
+        )
+        return if (response.isOk) parseMute(response.value("CurrentMute")) else null
+    }
+
+    suspend fun setMute(device: DiscoveredDevice, muted: Boolean): Boolean {
+        if (device.renderingControlUrl.isBlank()) return false
+        return sendCommand(
+            device.renderingControlUrl, "SetMute",
+            muteActionBody(muted), POLL_TIMEOUT_MS, RENDERING_CONTROL_NS
+        ).isOk
+    }
+
+    internal fun muteActionBody(muted: Boolean): String =
+        action("SetMute", RENDERING_CONTROL_NS, "<Channel>Master</Channel><DesiredMute>${if (muted) "1" else "0"}</DesiredMute>")
+
+    internal fun parseMute(raw: String?): Boolean? = when (raw?.trim()?.lowercase()) {
+        "1", "true", "yes" -> true
+        "0", "false", "no" -> false
+        else -> null
+    }
+
+    /** "H:MM:SS", "HH:MM:SS.mmm" o "NOT_IMPLEMENTED" -> milisegundos, o null si no se puede leer. */
+    fun parseUpnpTimeOrNull(value: String?): Long? {
+        val parts = value?.trim()?.split(":") ?: return null
+        if (parts.size != 3) return null
+        val h = parts[0].toLongOrNull() ?: return null
+        val m = parts[1].toLongOrNull() ?: return null
+        val s = parts[2].toDoubleOrNull() ?: return null
+        if (h < 0 || m < 0 || s < 0.0 || !s.isFinite()) return null
         return (h * 3600 + m * 60) * 1000 + (s * 1000).toLong()
     }
+
+    /** "H:MM:SS", "HH:MM:SS.mmm" o "NOT_IMPLEMENTED" -> milisegundos (0 si no se puede leer). */
+    fun parseUpnpTime(value: String?): Long = parseUpnpTimeOrNull(value) ?: 0L
 }

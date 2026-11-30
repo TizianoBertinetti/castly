@@ -1,8 +1,13 @@
 package com.personal.castly
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import com.personal.castly.core.adblocker.AdBlockEngine
+import com.personal.castly.core.stream.VideoThumbnailFetcher
+import com.personal.castly.data.favicons.FaviconStore
 import com.personal.castly.data.history.CastHistory
+import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.iptv.IptvStore
 import com.personal.castly.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +29,9 @@ class CastlyApp : Application() {
         super.onCreate()
         AppSettings.init(this)
         CastHistory.init(this)
+        CastQueue.init(this)
+        IptvStore.init(this)
+        FaviconStore.init(this)
 
         // Precargamos el AdBlockEngine en background.
         // Esto tarda ~200-400ms en el G56; al momento en que el usuario
@@ -31,9 +39,29 @@ class CastlyApp : Application() {
         applicationScope.launch {
             AdBlockEngine.initialize(applicationContext)
         }
+        applicationScope.launch(Dispatchers.IO) {
+            VideoThumbnailFetcher.cleanupOrphanTempFiles(applicationContext)
+        }
+
 
         // Inicializamos el CastManager para tener acceso al contexto de aplicación
         // para lanzar el servicio de Proxy Local si fuera necesario.
         com.personal.castly.cast.CastManager.init(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            VideoThumbnailFetcher.clearMemoryCache()
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            FaviconStore.clearMemoryCache()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        VideoThumbnailFetcher.clearMemoryCache()
+        FaviconStore.clearMemoryCache()
     }
 }

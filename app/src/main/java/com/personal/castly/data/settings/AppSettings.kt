@@ -1,11 +1,19 @@
 package com.personal.castly.data.settings
 
 import com.personal.castly.BuildConfig
+import com.personal.castly.core.stream.WebAspectFit
+import com.personal.castly.core.stream.WebReceiverDisplayPrefs
+import com.personal.castly.core.stream.WebSubtitleBackground
+import com.personal.castly.core.stream.WebSubtitleColor
+import com.personal.castly.core.stream.WebSubtitleSize
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.URI
+import java.util.Locale
 
 /** Buscador del navegador: define la página de inicio y adónde van las búsquedas de la barra. */
 enum class SearchEngine(val displayName: String, val homeUrl: String, private val queryUrl: String) {
@@ -17,10 +25,17 @@ enum class SearchEngine(val displayName: String, val homeUrl: String, private va
 }
 
 /** Tema visual de la app. [COLON] es el rojinegro de las primeras versiones: queda en el código pero no se ofrece. */
-enum class AppTheme(val displayName: String) {
-    COLON("Colón de Santa Fe"),
-    LIGHT("Claro"),
-    DARK("Oscuro");
+enum class AppTheme {
+    COLON,
+    LIGHT,
+    DARK,
+    SYSTEM;
+
+    val displayName: String get() = when (this) {
+        DARK -> "Oscuro"
+        SYSTEM -> "Sistema"
+        else -> "Claro"
+    }
 
     companion object {
         val DEFAULT: AppTheme get() = LIGHT
@@ -28,8 +43,22 @@ enum class AppTheme(val displayName: String) {
         /** Los que se pueden elegir: el de Colón (nombre y colores de un club) no. */
         val choices: List<AppTheme> get() = entries - COLON
 
-        /** Valor guardado -> tema; cualquier cosa desconocida (o el de Colón) cae en [DEFAULT]. */
+        /** Valor guardado -> tema; cualquier cosa desconocida cae en [DEFAULT]. */
         fun fromStored(name: String?): AppTheme = choices.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+/** Escala global de la interfaz (texto, botones, íconos y espaciado). */
+enum class UiScale(val displayName: String, val scaleFactor: Float) {
+    SMALL("Pequeño", 0.86f),
+    MEDIUM("Mediano", 1.0f),
+    LARGE("Grande", 1.14f);
+
+    companion object {
+        val DEFAULT: UiScale = MEDIUM
+
+        /** Valor guardado -> escala; cualquier valor desconocido cae en [DEFAULT]. */
+        fun fromStored(name: String?): UiScale = entries.firstOrNull { it.name == name } ?: DEFAULT
     }
 }
 
@@ -43,14 +72,20 @@ object AppSettings {
     private const val KEY_OPEN_BROWSER = "open_browser_on_start"
     private const val KEY_SEARCH_ENGINE = "search_engine"
     private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_ADBLOCK_PAUSED_SITES = "adblock_paused_sites"
     private const val KEY_DIAGNOSTICS = "diagnostics_mode"
     private const val KEY_APP_THEME = "app_theme"
+    private const val KEY_UI_SCALE = "ui_scale"
     private const val KEY_KNOWN_TVS = "known_tv_locations"
     private const val KEY_SUBTITLES = "send_subtitles"
     private const val KEY_LAST_TV_DIRECT = "cast_to_last_tv"
     private const val KEY_QUALITY_PREFIX = "quality_for_"
     private const val KEY_AUDIO = "audio_key"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val KEY_WEB_ASPECT_FIT = "web_aspect_fit"
+    private const val KEY_WEB_SUB_SIZE = "web_sub_size"
+    private const val KEY_WEB_SUB_COLOR = "web_sub_color"
+    private const val KEY_WEB_SUB_BG = "web_sub_bg"
     private const val MAX_KNOWN_TVS = 5
 
     private lateinit var prefs: SharedPreferences
@@ -64,13 +99,22 @@ object AppSettings {
     private val _adBlockEnabled = MutableStateFlow(true)
     val adBlockEnabled: StateFlow<Boolean> = _adBlockEnabled.asStateFlow()
 
+    private val _adBlockPausedSites = MutableStateFlow<Set<String>>(emptySet())
+    /** Dominios en los que el usuario pausó el bloqueador de anuncios. */
+    val adBlockPausedSites: StateFlow<Set<String>> = _adBlockPausedSites.asStateFlow()
+
     private val _diagnosticsMode = MutableStateFlow(false)
     /** Muestra en el navegador el registro de pedidos de la página (para sitios que no levantan el video). */
     val diagnosticsMode: StateFlow<Boolean> = _diagnosticsMode.asStateFlow()
 
+
     private val _appTheme = MutableStateFlow(AppTheme.DEFAULT)
     /** Tema visual elegido; la UI lo observa y cambia al instante. */
     val appTheme: StateFlow<AppTheme> = _appTheme.asStateFlow()
+
+    private val _uiScale = MutableStateFlow(UiScale.DEFAULT)
+    /** Escala visual elegida (Pequeño / Mediano / Grande); la UI reacciona al instante. */
+    val uiScale: StateFlow<UiScale> = _uiScale.asStateFlow()
 
     private val _subtitlesEnabled = MutableStateFlow(true)
     /** Mandar al TV los subtítulos en español cuando el video no está en español. */
@@ -91,8 +135,11 @@ object AppSettings {
             ?.let { name -> SearchEngine.entries.firstOrNull { it.name == name } }
             ?: SearchEngine.GOOGLE
         _adBlockEnabled.value = prefs.getBoolean(KEY_ADBLOCK, true)
+        _adBlockPausedSites.value = prefs.getString(KEY_ADBLOCK_PAUSED_SITES, null)
+            ?.lines()?.mapNotNull(::normalizeSiteHost)?.toSortedSet().orEmpty()
         _diagnosticsMode.value = prefs.getBoolean(KEY_DIAGNOSTICS, false)
         _appTheme.value = AppTheme.fromStored(prefs.getString(KEY_APP_THEME, null))
+        _uiScale.value = UiScale.fromStored(prefs.getString(KEY_UI_SCALE, null))
         _subtitlesEnabled.value = prefs.getBoolean(KEY_SUBTITLES, true)
         _castToLastTv.value = prefs.getBoolean(KEY_LAST_TV_DIRECT, true)
         _onboardingCompleted.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
@@ -100,7 +147,7 @@ object AppSettings {
 
     fun setSubtitlesEnabled(value: Boolean) {
         _subtitlesEnabled.value = value
-        prefs.edit().putBoolean(KEY_SUBTITLES, value).apply()
+        prefs.edit { putBoolean(KEY_SUBTITLES, value) }
     }
 
     /**
@@ -111,51 +158,139 @@ object AppSettings {
         tvLocation?.let { prefs.getInt(KEY_QUALITY_PREFIX + it.hashCode(), 0) }?.takeIf { it > 0 }
 
     fun setQualityFor(tvLocation: String, maxHeight: Int?) {
-        prefs.edit().putInt(KEY_QUALITY_PREFIX + tvLocation.hashCode(), maxHeight ?: 0).apply()
+        prefs.edit { putInt(KEY_QUALITY_PREFIX + tvLocation.hashCode(), maxHeight ?: 0) }
     }
 
     /** Idioma de audio elegido la última vez (vale para todos los videos); null = automático. */
     fun audioKey(): String? = prefs.getString(KEY_AUDIO, null)
 
     fun setAudioKey(key: String?) {
-        prefs.edit().putString(KEY_AUDIO, key).apply()
+        prefs.edit { putString(KEY_AUDIO, key) }
+    }
+
+    /** Preferencias visuales guardadas para el receptor web (ajuste, tamaño/color/fondo de subtítulos). */
+    fun webDisplayPrefs(): WebReceiverDisplayPrefs {
+        if (!::prefs.isInitialized) return WebReceiverDisplayPrefs()
+        return WebReceiverDisplayPrefs(
+            playbackRate = 1.0f,
+            aspectFit = WebAspectFit.fromWire(prefs.getString(KEY_WEB_ASPECT_FIT, null)),
+            subtitleSize = WebSubtitleSize.fromWire(prefs.getString(KEY_WEB_SUB_SIZE, null)),
+            subtitleColor = WebSubtitleColor.fromWire(prefs.getString(KEY_WEB_SUB_COLOR, null)),
+            subtitleBackground = WebSubtitleBackground.fromWire(prefs.getString(KEY_WEB_SUB_BG, null))
+        )
+    }
+
+    fun setWebDisplayPrefs(
+        aspectFit: WebAspectFit,
+        subtitleSize: WebSubtitleSize,
+        subtitleColor: WebSubtitleColor,
+        subtitleBackground: WebSubtitleBackground
+    ) {
+        if (!::prefs.isInitialized) return
+        prefs.edit {
+            putString(KEY_WEB_ASPECT_FIT, aspectFit.wireValue)
+            putString(KEY_WEB_SUB_SIZE, subtitleSize.wireValue)
+            putString(KEY_WEB_SUB_COLOR, subtitleColor.wireValue)
+            putString(KEY_WEB_SUB_BG, subtitleBackground.wireValue)
+        }
     }
 
     fun setCastToLastTv(value: Boolean) {
         _castToLastTv.value = value
-        prefs.edit().putBoolean(KEY_LAST_TV_DIRECT, value).apply()
+        prefs.edit { putBoolean(KEY_LAST_TV_DIRECT, value) }
     }
 
     fun setAppTheme(value: AppTheme) {
         _appTheme.value = value
-        prefs.edit().putString(KEY_APP_THEME, value.name).apply()
+        prefs.edit { putString(KEY_APP_THEME, value.name) }
+    }
+
+    fun setUiScale(value: UiScale) {
+        _uiScale.value = value
+        if (::prefs.isInitialized) {
+            prefs.edit { putString(KEY_UI_SCALE, value.name) }
+        }
     }
 
     fun setOnboardingCompleted(value: Boolean = true) {
         _onboardingCompleted.value = value
         if (::prefs.isInitialized) {
-            prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
+            prefs.edit { putBoolean(KEY_ONBOARDING_COMPLETED, value) }
         }
     }
 
     fun setOpenBrowserOnStart(value: Boolean) {
         _openBrowserOnStart.value = value
-        prefs.edit().putBoolean(KEY_OPEN_BROWSER, value).apply()
+        prefs.edit { putBoolean(KEY_OPEN_BROWSER, value) }
     }
 
     fun setSearchEngine(value: SearchEngine) {
         _searchEngine.value = value
-        prefs.edit().putString(KEY_SEARCH_ENGINE, value.name).apply()
+        prefs.edit { putString(KEY_SEARCH_ENGINE, value.name) }
     }
 
     fun setAdBlockEnabled(value: Boolean) {
         _adBlockEnabled.value = value
-        prefs.edit().putBoolean(KEY_ADBLOCK, value).apply()
+        prefs.edit { putBoolean(KEY_ADBLOCK, value) }
     }
+
+    /** Extrae y normaliza el dominio de una URL o host (minúsculas, sin `www.`/`m.` ni puerto). */
+    fun normalizeSiteHost(urlOrHost: String?): String? {
+        val raw = urlOrHost?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val withScheme = if ("://" in raw) raw else "https://$raw"
+        val parsedHost = runCatching { URI(withScheme).host }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: raw.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
+                .substringAfterLast('@').substringBefore(':')
+        val clean = parsedHost.lowercase(Locale.ROOT)
+            .trim('[', ']', '.')
+            .removePrefix("www.")
+            .removePrefix("m.")
+        return clean.takeIf { it.isNotEmpty() && '.' in it && !it.any(Char::isWhitespace) }
+    }
+
+    /** true si el dominio o alguno de sus dominios padre está en la lista de pausa por sitio. */
+    fun isSiteAdBlockPaused(urlOrHost: String?, paused: Set<String> = _adBlockPausedSites.value): Boolean {
+        if (paused.isEmpty()) return false
+        val host = normalizeSiteHost(urlOrHost) ?: return false
+        return paused.any { host == it || host.endsWith(".$it") }
+    }
+
+    /** Alterna la pausa del bloqueador para [urlOrHost]; devuelve true si quedó pausado. */
+    fun toggleAdBlockPausedSite(urlOrHost: String?): Boolean {
+        val host = normalizeSiteHost(urlOrHost) ?: return false
+        val current = _adBlockPausedSites.value
+        val nowPaused = !isSiteAdBlockPaused(host, current)
+        val updated = if (nowPaused) {
+            current + host
+        } else {
+            current.filterNot { host == it || host.endsWith(".$it") }.toSet()
+        }
+        savePausedSites(updated)
+        return nowPaused
+    }
+
+    fun removeAdBlockPausedSite(host: String) {
+        val normalized = normalizeSiteHost(host) ?: host.lowercase(Locale.ROOT)
+        savePausedSites(_adBlockPausedSites.value - normalized)
+    }
+
+    fun clearAdBlockPausedSites() {
+        savePausedSites(emptySet())
+    }
+
+    private fun savePausedSites(sites: Set<String>) {
+        val normalized = sites.mapNotNull(::normalizeSiteHost).toSortedSet()
+        _adBlockPausedSites.value = normalized
+        if (::prefs.isInitialized) {
+            prefs.edit { putString(KEY_ADBLOCK_PAUSED_SITES, normalized.joinToString("\n")) }
+        }
+    }
+
 
     fun setDiagnosticsMode(value: Boolean) {
         _diagnosticsMode.value = value
-        prefs.edit().putBoolean(KEY_DIAGNOSTICS, value).apply()
+        prefs.edit { putBoolean(KEY_DIAGNOSTICS, value) }
     }
 
     /** Descripciones UPnP de los últimos TVs usados (el más reciente primero), para encontrarlos sin multicast. */
@@ -164,7 +299,7 @@ object AppSettings {
 
     fun rememberTv(location: String) {
         val updated = (listOf(location) + knownTvLocations().filter { it != location }).take(MAX_KNOWN_TVS)
-        prefs.edit().putString(KEY_KNOWN_TVS, updated.joinToString("\n")).apply()
+        prefs.edit { putString(KEY_KNOWN_TVS, updated.joinToString("\n")) }
     }
 
     /**

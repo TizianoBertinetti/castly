@@ -16,8 +16,11 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
@@ -61,14 +64,21 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         /** Subtítulos que ofrece el master (EXT-X-MEDIA TYPE=SUBTITLES) para esta variante. */
         val subtitles: List<HlsRendition> = emptyList(),
         /** Init del video fMP4, ya bajado al preparar. */
-        val videoInit: ByteArray? = null
+        val videoInit: ByteArray? = null,
+        /** Recarga personalizada para vivos no HLS (p.ej. MPEG-DASH `dynamic`). */
+        val reloadPlaylist: (() -> HlsMediaPlaylist?)? = null
     ) {
         /** Lo que recibe el TV es MPEG-TS (si no, MP4 fragmentado). */
         val outputsTs: Boolean get() = remux || !playlist.isFragmentedMp4
     }
 
     /** Playlist del audio que viene aparte, con su init si es fMP4. */
-    class AudioTrack(val playlistUrl: String, val playlist: HlsMediaPlaylist, val init: ByteArray?)
+    class AudioTrack(
+        val playlistUrl: String,
+        val playlist: HlsMediaPlaylist,
+        val init: ByteArray?,
+        val reloadPlaylist: (() -> HlsMediaPlaylist?)? = null
+    )
 
     /** Un segmento ya procesado, listo para el TV. */
     private class Chunk(val sequence: Long, val bytes: ByteArray)
@@ -88,9 +98,15 @@ class HlsStreamer(private val upstream: UpstreamClient) {
 
         /** Segmento desde el que regenerar para llegar a [byte] y cuántos bytes descartar de él. */
         internal fun locate(byte: Long): Pair<Long, Long>? {
+            if (byte < 0L) return null
             val (start, entry) = starts.floorEntry(byte)?.let { it.key to it.value } ?: return null
-            // Cayó entre segmentos (en paquetes nulos de espera): se sigue con el próximo
-            return if (byte < start + entry.size) entry.sequence to (byte - start) else entry.sequence + 1 to 0L
+            val entryEnd = start + entry.size
+            // Cayó entre segmentos (en paquetes nulos de espera cortos): sigue con el próximo; lejos no es válido
+            return when {
+                byte < entryEnd -> entry.sequence to (byte - start)
+                byte - entryEnd <= MAX_RESUME_GAP -> entry.sequence + 1 to 0L
+                else -> null
+            }
         }
     }
 
@@ -98,8 +114,25 @@ class HlsStreamer(private val upstream: UpstreamClient) {
      * Los últimos segmentos descargados (sin procesar), compartidos entre las conexiones de un
      * stream. Si un segmento se está bajando, quien lo pide espera esa descarga en vez de empezar otra.
      */
-    class SegmentCache(private val capacity: Int = SEGMENT_CACHE_SIZE + AUDIO_CACHE_SIZE) {
+    class SegmentCache(
+        private val capacity: Int = SEGMENT_CACHE_SIZE + AUDIO_CACHE_SIZE,
+        private val maxBytes: Long = SEGMENT_CACHE_MAX_BYTES
+    ) {
         private val entries = LinkedHashMap<String, CompletableFuture<ByteArray?>>()
+        private val sizes = HashMap<String, Int>()
+        private var totalBytes = 0L
+
+        fun clear() {
+            synchronized(entries) {
+                entries.clear()
+                sizes.clear()
+                totalBytes = 0L
+            }
+        }
+
+        internal fun cachedBytes(): Long = synchronized(entries) { totalBytes }
+
+        internal fun cachedCount(): Int = synchronized(entries) { entries.size }
 
         internal fun load(key: String, loader: () -> ByteArray?): ByteArray? {
             repeat(2) {
@@ -108,7 +141,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     entries[key] ?: CompletableFuture<ByteArray?>().also {
                         owner = true
                         entries[key] = it
-                        while (entries.size > capacity) entries.remove(entries.keys.first())
+                        evictLocked(keepKey = key)
                     }
                 }
                 if (owner) {
@@ -120,7 +153,17 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                         throw e
                     }
                     future.complete(result)
-                    if (result == null) forget(key, future)
+                    if (result == null) {
+                        forget(key, future)
+                    } else {
+                        synchronized(entries) {
+                            if (entries[key] === future) {
+                                val prev = sizes.put(key, result.size) ?: 0
+                                totalBytes += result.size - prev
+                                evictLocked(keepKey = key)
+                            }
+                        }
+                    }
                     return result
                 }
                 val result = try { future.get() } catch (e: ExecutionException) { null }
@@ -131,7 +174,19 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         }
 
         private fun forget(key: String, future: CompletableFuture<ByteArray?>) {
-            synchronized(entries) { entries.remove(key, future) }
+            synchronized(entries) {
+                if (entries.remove(key, future)) {
+                    totalBytes = (totalBytes - (sizes.remove(key) ?: 0)).coerceAtLeast(0L)
+                }
+            }
+        }
+
+        private fun evictLocked(keepKey: String) {
+            while (entries.size > capacity || (totalBytes > maxBytes && entries.size > 1)) {
+                val victim = entries.keys.firstOrNull { it != keepKey } ?: break
+                entries.remove(victim)
+                totalBytes = (totalBytes - (sizes.remove(victim) ?: 0)).coerceAtLeast(0L)
+            }
         }
     }
 
@@ -139,11 +194,18 @@ class HlsStreamer(private val upstream: UpstreamClient) {
      * Empieza a bajar los primeros segmentos que va a pedir el TV, mientras se le avisa que hay
      * video. Sin esto el Philips llega a cortar antes de que el CDN entregue el primero.
      */
-    fun warmUp(prepared: Prepared, headers: Map<String, String>, cache: SegmentCache, startSec: Double = 0.0, stats: StreamStats? = null) {
+    fun warmUp(
+        prepared: Prepared,
+        headers: Map<String, String>,
+        cache: SegmentCache,
+        startSec: Double = 0.0,
+        stats: StreamStats? = null,
+        cancelled: AtomicBoolean = AtomicBoolean(false)
+    ): () -> Unit {
         val playlist = prepared.playlist
         val first = startSequence(playlist, startSec, null)
         val segments = playlist.segments.filter { it.sequence >= first }.take(PARALLEL_DOWNLOADS)
-        if (segments.isEmpty()) return
+        if (segments.isEmpty()) return { cancelled.set(true) }
         val audio = prepared.audio
         val audioSegments = audio?.let { a ->
             val before = timeBefore(playlist, first)
@@ -155,17 +217,26 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         val attempts = if (playlist.isLive) LIVE_SEGMENT_ATTEMPTS else VOD_SEGMENT_ATTEMPTS
         jobs.forEach { (segment, owner) ->
+            val hasMaps = owner.segments.any { it.initMap != null }
+            val segIsFmp4 = segment.initMap != null || (owner.isFragmentedMp4 && !hasMaps)
             pool.execute {
+                if (cancelled.get()) return@execute
                 try {
                     cache.load(cacheKey(segment)) {
-                        fetchSegment(segment, headers, keyCache, owner.isFragmentedMp4, segmentTimeoutMs(owner), attempts, AtomicBoolean(false), stats)
+                        fetchSegment(segment, headers, keyCache, segIsFmp4, segmentTimeoutMs(owner), attempts, cancelled, stats)
                     }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
                 } catch (e: Exception) {
-                    Log.w(TAG, "Precarga del segmento ${segment.sequence} falló: ${e.message}")
+                    if (!cancelled.get()) Log.w(TAG, "Precarga del segmento ${segment.sequence} falló: ${e.message}")
                 }
             }
         }
         pool.shutdown()
+        return {
+            cancelled.set(true)
+            pool.shutdownNow()
+        }
     }
 
     /**
@@ -175,6 +246,9 @@ class HlsStreamer(private val upstream: UpstreamClient) {
      */
     fun prepare(sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice()): Prepared {
         val first = upstream.fetchText(sourceUrl, headers)
+        if (DashManifest.looksLikeDash(first.body)) {
+            return prepareDashFromText(sourceUrl, first.body, first.finalUrl, headers, choice)
+        }
         if (!first.body.trimStart().startsWith("#EXTM3U")) throw IOException("La URL no devolvio un playlist HLS")
         if (!HlsPlaylist.isMaster(first.body)) {
             return withRemux(Prepared(sourceUrl, checkSupported(HlsPlaylist.parseMedia(first.body, first.finalUrl)), null), headers)
@@ -204,9 +278,133 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         )
     }
 
-    /** Qué calidades y audios ofrece un HLS (vacío si no es un master). */
+    /** Recarga el media playlist (video o audio aparte) para servirlo directo como `.m3u8` nativo. */
+    internal fun reloadPlaylistForProxy(
+        prepared: Prepared,
+        headers: Map<String, String>,
+        audio: Boolean
+    ): HlsMediaPlaylist? = try {
+        if (audio) {
+            val track = prepared.audio ?: return null
+            track.reloadPlaylist?.invoke()
+                ?: upstream.fetchText(track.playlistUrl, headers).let { resp ->
+                    if (resp.body.trimStart().startsWith("#EXTM3U")) {
+                        HlsPlaylist.parseMedia(resp.body, resp.finalUrl)
+                    } else {
+                        null
+                    }
+                }
+        } else {
+            prepared.reloadPlaylist?.invoke()
+                ?: upstream.fetchText(prepared.mediaPlaylistUrl, headers).let { resp ->
+                    if (resp.body.trimStart().startsWith("#EXTM3U")) {
+                        HlsPlaylist.parseMedia(resp.body, resp.finalUrl)
+                    } else {
+                        null
+                    }
+                }
+        }
+    } catch (e: IOException) {
+        Log.w(TAG, "Recarga de playlist para proxy web falló: ${e.message}")
+        null
+    }
+
+    /** Descarga (y desencripta AES-128 si aplica) un segmento HLS reutilizando el [SegmentCache]. */
+    internal fun fetchSegmentForProxy(
+        segment: HlsSegment,
+        owner: HlsMediaPlaylist,
+        headers: Map<String, String>,
+        keyCache: ConcurrentHashMap<String, ByteArray>,
+        cache: SegmentCache,
+        cancelled: AtomicBoolean,
+        stats: StreamStats?
+    ): ByteArray? {
+        val hasMaps = owner.segments.any { it.initMap != null }
+        val segIsFmp4 = segment.initMap != null || (owner.isFragmentedMp4 && !hasMaps)
+        val attempts = if (owner.isLive) LIVE_SEGMENT_ATTEMPTS else VOD_SEGMENT_ATTEMPTS
+        return cache.load(cacheKey(segment)) {
+            fetchSegment(segment, headers, keyCache, segIsFmp4, segmentTimeoutMs(owner), attempts, cancelled, stats)
+        }
+    }
+
+    /** Descarga un segmento de inicialización fMP4 (`EXT-X-MAP`) cacheándolo en la sesión. */
+    internal fun fetchInitForProxy(
+        initMap: HlsInitMap,
+        headers: Map<String, String>,
+        cache: SegmentCache
+    ): ByteArray {
+        val key = "init:${initMap.url}:${initMap.byteRange?.first}:${initMap.byteRange?.last}"
+        return cache.load(key) {
+            upstream.fetchBytes(initMap.url, headers, initMap.byteRange, SEGMENT_TIMEOUT_MAX_MS)
+        } ?: throw IOException("No se pudo descargar el init fMP4")
+    }
+
+    /** Prepara un manifiesto MPEG-DASH (.mpd) sin DRM, con soporte multi-audio, multi-calidad y subtítulos. */
+    fun prepareDash(sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice()): Prepared {
+        val first = upstream.fetchText(sourceUrl, headers)
+        if (!DashManifest.looksLikeDash(first.body)) {
+            throw IOException("La URL no devolvió un manifiesto DASH (.mpd)")
+        }
+        return prepareDashFromText(sourceUrl, first.body, first.finalUrl, headers, choice)
+    }
+
+    private fun prepareDashFromText(
+        sourceUrl: String,
+        xml: String,
+        finalUrl: String,
+        headers: Map<String, String>,
+        choice: StreamChoice
+    ): Prepared {
+        val parsed = DashManifest.parse(xml, finalUrl)
+        val fetchIndex: (String, LongRange) -> ByteArray = { url, range ->
+            upstream.fetchBytes(url, headers, range, SEGMENT_TIMEOUT_MAX_MS)
+        }
+        val selected = DashManifest.selectAndBuild(parsed, choice, fetchIndex = fetchIndex)
+        Log.i(
+            TAG,
+            "Variante DASH elegida: ${selected.variant.height}p ${selected.variant.bandwidth}bps (${selected.videoPlaylist.segments.size} segs)"
+        )
+        val reloadDash: (Boolean) -> HlsMediaPlaylist? = { wantAudio ->
+            val fresh = upstream.fetchText(sourceUrl, headers)
+            if (!DashManifest.looksLikeDash(fresh.body)) null
+            else {
+                val reparsed = DashManifest.parse(fresh.body, fresh.finalUrl)
+                val rebuilt = DashManifest.selectAndBuild(reparsed, choice, fetchIndex = fetchIndex)
+                if (wantAudio) rebuilt.audioPlaylist else rebuilt.videoPlaylist
+            }
+        }
+        val videoReload = if (parsed.isLive) ({ reloadDash(false) }) else null
+        val audioReload = if (parsed.isLive) ({ reloadDash(true) }) else null
+        val audio = selected.audioPlaylist?.let { audioPlaylist ->
+            try {
+                val audioInit = fetchInit(audioPlaylist, headers)
+                audioInit?.let { Fmp4Demuxer(it) }
+                Log.i(TAG, "Audio DASH aparte: ${audioPlaylist.segments.size} segmentos${if (audioInit != null) " fMP4" else ""}")
+                AudioTrack(selected.audioUrl ?: sourceUrl, audioPlaylist, audioInit, reloadPlaylist = audioReload)
+            } catch (e: IOException) {
+                if (isDrm(e)) throw e
+                Log.w(TAG, "No se pudo preparar el audio DASH aparte: ${e.message}")
+                null
+            }
+        }
+        return withRemux(
+            Prepared(
+                mediaPlaylistUrl = sourceUrl,
+                playlist = selected.videoPlaylist,
+                variant = selected.variant,
+                audio = audio,
+                audioMissing = selected.audioPlaylist != null && audio == null,
+                subtitles = selected.subtitles,
+                reloadPlaylist = videoReload
+            ),
+            headers
+        )
+    }
+
+    /** Qué calidades y audios ofrece un HLS o DASH (vacío si no es un manifiesto adaptable). */
     fun options(sourceUrl: String, headers: Map<String, String>): StreamOptions {
         val text = upstream.fetchText(sourceUrl, headers)
+        if (DashManifest.looksLikeDash(text.body)) return DashManifest.options(text.body, text.finalUrl)
         if (!HlsPlaylist.isMaster(text.body)) return StreamOptions()
         return HlsPlaylist.options(text.body, text.finalUrl)
     }
@@ -230,7 +428,10 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         val index = upstream.fetchBytes(part.url, headers, part.indexRange, SEGMENT_TIMEOUT_MAX_MS)
         val refs = Sidx.parse(index, part.indexRange.first)
         if (refs.isEmpty()) throw IOException("el índice del video está vacío")
-        val segments = refs.mapIndexed { i, ref -> HlsSegment(part.url, ref.durationSec, i.toLong(), null, ref.range, false) }
+        val initMap = HlsInitMap(part.url, part.initRange)
+        val segments = refs.mapIndexed { i, ref ->
+            HlsSegment(part.url, ref.durationSec, i.toLong(), null, ref.range, false, initMap)
+        }
         return HlsMediaPlaylist(
             targetDurationSec = refs.maxOf { it.durationSec }, mediaSequence = 0, segments = segments,
             endList = true, initSegmentUrl = part.url, initByteRange = part.initRange
@@ -299,9 +500,11 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         val playlist = prepared.playlist
         val isTs = prepared.outputsTs
         val resumeAt = if (fromByte > 0 && isTs && !playlist.isLive) resumeIndex?.locate(fromByte) else null
-        var skip = resumeAt?.second ?: 0L
-        // Posición en el stream del próximo byte a escribir (sin contar lo que se descarta)
-        var position = fromByte - skip
+        val rawSkip = resumeAt?.second ?: 0L
+        var skip = if (prepared.remux && rawSkip > 0L) (rawSkip / TS_PACKET) * TS_PACKET else rawSkip
+        val trackResume = isTs && !playlist.isLive && (fromByte == 0L || resumeAt != null)
+        // Posición del próximo segmento en el stream completo (sin corrimiento por alinear a paquete TS)
+        var position = if (resumeAt != null) fromByte - rawSkip else 0L
         if (resumeAt != null) Log.i(TAG, "Retomando en el byte $fromByte (segmento ${resumeAt.first})")
 
         val queue = ArrayBlockingQueue<Chunk>(PREFETCH_SEGMENTS)
@@ -344,7 +547,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     }
                     continue
                 }
-                if (isTs && !playlist.isLive) resumeIndex?.record(position, chunk.sequence, chunk.bytes.size)
+                if (trackResume) resumeIndex?.record(position, chunk.sequence, chunk.bytes.size)
                 val offset = minOf(skip, chunk.bytes.size.toLong()).toInt()
                 skip -= offset
                 write(out, chunk.bytes, offset, chunk.bytes.size - offset, connection)
@@ -391,29 +594,33 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         var droppedInARow = 0
         var forceDiscontinuity = false
         val continuity = if (prepared.outputsTs) TsContinuity() else null
-        val downloads = Executors.newFixedThreadPool(PARALLEL_DOWNLOADS) { task ->
-            Thread(task, "hls-download").apply { isDaemon = true }
-        }
-        val remuxer = if (prepared.remux) {
-            Remuxer(prepared, prepared.audio?.let { audioFeed(it, playlist, nextSeq, headers, cancelled, cache, stats) })
-        } else {
-            null
-        }
+        val window = ArrayDeque<Pair<HlsSegment, Future<ByteArray?>>>()
+        var remuxer: Remuxer? = null
 
         try {
+            val loadInit: (HlsInitMap) -> ByteArray = { map ->
+                upstream.fetchBytes(map.url, headers, map.byteRange, SEGMENT_TIMEOUT_MAX_MS)
+            }
+            remuxer = if (prepared.remux) {
+                Remuxer(prepared, prepared.audio?.let { audioFeed(it, playlist, nextSeq, headers, cancelled, cache, stats, loadInit) }, loadInit)
+            } else {
+                null
+            }
             while (!cancelled.get()) {
                 val pending = playlist.segments.filter { it.sequence >= nextSeq }
                 val timeoutMs = segmentTimeoutMs(playlist)
                 val attempts = if (playlist.isLive) LIVE_SEGMENT_ATTEMPTS else VOD_SEGMENT_ATTEMPTS
                 val fragmentedMp4 = playlist.isFragmentedMp4
+                val hasSegmentMaps = playlist.segments.any { it.initMap != null }
                 // Ventana de descargas simultáneas; los segmentos se entregan en orden
                 val upcoming = pending.iterator()
-                val window = ArrayDeque<Pair<HlsSegment, Future<ByteArray?>>>()
+                window.clear()
                 fun refill() {
                     while (window.size < PARALLEL_DOWNLOADS && upcoming.hasNext()) {
                         val segment = upcoming.next()
-                        window.addLast(segment to downloads.submit(Callable {
-                            val fetch = { fetchSegment(segment, headers, keyCache, fragmentedMp4, timeoutMs, attempts, cancelled, stats) }
+                        val segIsFmp4 = segment.initMap != null || (fragmentedMp4 && !hasSegmentMaps)
+                        window.addLast(segment to downloadPool.submit(Callable {
+                            val fetch = { fetchSegment(segment, headers, keyCache, segIsFmp4, timeoutMs, attempts, cancelled, stats) }
                             // Si falla, no se reintenta afuera: fetchSegment ya hizo sus intentos
                             if (cache != null) cache.load(cacheKey(segment), fetch) else fetch()
                         }))
@@ -433,6 +640,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     }
                     refill()
                     if (data == null) {
+                        nextSeq = segment.sequence + 1
+                        forceDiscontinuity = true
                         // Un segmento suelto se saltea; muchos seguidos en un VOD son el enlace que venció
                         // o el servidor que se cayó: seguir salteando dejaba al TV minutos sin video.
                         if (!playlist.isLive && ++droppedInARow >= MAX_DROPPED_IN_A_ROW) {
@@ -442,18 +651,31 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                         }
                         continue
                     }
-                    droppedInARow = 0
-                    val muxed = if (remuxer == null) data else try {
-                        remuxer.remux(segment, data)
-                    } catch (e: IOException) {
+                    val activeRemuxer = remuxer
+                    val muxed = if (activeRemuxer == null) {
+                        // El caché guarda el array compartido: no mutarlo en el lugar con TsContinuity
+                        if (cache != null && continuity != null) data.copyOf() else data
+                    } else try {
+                        val positionSec = timeBefore(playlist, segment.sequence)
+                        activeRemuxer.remux(segment, data, forceDiscontinuity, positionSec)
+                    } catch (e: InterruptedException) {
+                        throw e
+                    } catch (e: Exception) {
                         Log.e(TAG, "Segmento ${segment.sequence} no se pudo rearmar: ${e.message}")
                         stats?.sourceError("Segmento ${segment.sequence} no se pudo rearmar: ${e.message}", lostVideo = true)
                         ByteArray(0)
                     }
                     if (muxed.isEmpty()) {
                         nextSeq = segment.sequence + 1
+                        forceDiscontinuity = true
+                        if (!playlist.isLive && ++droppedInARow >= MAX_DROPPED_IN_A_ROW) {
+                            Log.e(TAG, "$droppedInARow segmentos seguidos inválidos, fin del stream")
+                            stats?.sourceEnded("La página dejó de entregar el video: $droppedInARow segmentos seguidos inválidos (desde el ${segment.sequence - droppedInARow + 1})")
+                            return
+                        }
                         continue
                     }
+                    droppedInARow = 0
                     val bytes = continuity?.process(muxed, segment.discontinuity || forceDiscontinuity) ?: muxed
                     forceDiscontinuity = false
                     val chunk = Chunk(segment.sequence, bytes)
@@ -474,16 +696,18 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                 playlist = reloadLive(prepared, headers, cancelled, stats) ?: return
 
                 // Algunos orígenes reinician la numeración (cambio de servidor, reinicio del encoder):
-                // si todo el playlist quedó muy por detrás de lo enviado, se sigue desde el borde del vivo.
+                // si todo el playlist quedó muy por detrás de lo enviado, se sigue desde el final
                 val newest = playlist.segments.lastOrNull()?.sequence
                 if (newest != null && newest < nextSeq - 1 - playlist.segments.size) {
                     Log.w(TAG, "El vivo reinició la numeración ($newest < ${nextSeq - 1}), sigo desde el final")
                     nextSeq = liveStart(playlist)
                     forceDiscontinuity = true
+                    cache?.clear()
                 }
             }
         } finally {
-            downloads.shutdownNow()
+            window.forEach { (_, future) -> future.cancel(true) }
+            window.clear()
             remuxer?.close()
         }
     }
@@ -496,29 +720,39 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         headers: Map<String, String>,
         cancelled: AtomicBoolean,
         cache: SegmentCache?,
-        stats: StreamStats?
+        stats: StreamStats?,
+        loadInit: (HlsInitMap) -> ByteArray
     ): AudioFeed {
         val before = timeBefore(playlist, videoSequence)
         val start = AudioFeed.startSequence(audio.playlist, before, playlist.totalDurationSec - before)
+        val mixedContainers = playlist.isFragmentedMp4 != audio.playlist.isFragmentedMp4
         Log.i(TAG, "Audio aparte desde su segmento $start (video desde el $videoSequence)")
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         return AudioFeed(
             audio, start,
             fetch = { segment, owner ->
                 val attempts = if (owner.isLive) LIVE_SEGMENT_ATTEMPTS else VOD_SEGMENT_ATTEMPTS
-                val load = { fetchSegment(segment, headers, keyCache, owner.isFragmentedMp4, segmentTimeoutMs(owner), attempts, cancelled, stats) }
+                val hasMaps = owner.segments.any { it.initMap != null }
+                val isFmp4 = segment.initMap != null || (owner.isFragmentedMp4 && !hasMaps)
+                val load = { fetchSegment(segment, headers, keyCache, isFmp4, segmentTimeoutMs(owner), attempts, cancelled, stats) }
                 if (cache != null) cache.load(cacheKey(segment), load) else load()
             },
             reload = {
                 try {
-                    val text = upstream.fetchText(audio.playlistUrl, headers)
-                    HlsPlaylist.parseMedia(text.body, text.finalUrl)
+                    audio.reloadPlaylist?.invoke() ?: run {
+                        val text = upstream.fetchText(audio.playlistUrl, headers)
+                        HlsPlaylist.parseMedia(text.body, text.finalUrl)
+                    }
                 } catch (e: IOException) {
                     Log.w(TAG, "Recarga del audio falló: ${e.message}")
                     null
                 }
             },
-            cancelled = cancelled, stats = stats
+            cancelled = cancelled,
+            stats = stats,
+            loadInit = loadInit,
+            mixedContainers = mixedContainers,
+            videoStartSec = before
         )
     }
 
@@ -537,8 +771,13 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         else -> segmentAt(playlist, startSec)?.sequence ?: playlist.mediaSequence
     }
 
-    private fun cacheKey(segment: HlsSegment): String =
-        segment.byteRange?.let { "${segment.url}#$it" } ?: segment.url
+    internal fun cacheKey(segment: HlsSegment): String = buildString {
+        append(segment.sequence)
+        append('|')
+        append(segment.url)
+        segment.byteRange?.let { append('#').append(it) }
+        segment.key?.uri?.let { append("|k:").append(it) }
+    }
 
     private fun liveStart(playlist: HlsMediaPlaylist): Long =
         playlist.segments.dropLast(LIVE_START_OFFSET).lastOrNull()?.sequence
@@ -553,6 +792,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         for (attempt in 1..RELOAD_ATTEMPTS) {
             if (cancelled.get()) return null
             try {
+                val custom = prepared.reloadPlaylist?.invoke()
+                if (custom != null) return custom
                 val text = upstream.fetchText(prepared.mediaPlaylistUrl, headers)
                 if (text.body.trimStart().startsWith("#EXTM3U")) return HlsPlaylist.parseMedia(text.body, text.finalUrl)
                 Log.w(TAG, "Recarga del vivo sin playlist (intento $attempt)")
@@ -587,7 +828,11 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                 val key = segment.key
                 if (key != null && key.method == "AES-128" && key.uri != null) {
                     // computeIfAbsent: con descargas en paralelo, una sola pide la clave y las demás la esperan
-                    val keyBytes = keyCache.computeIfAbsent(key.uri) { upstream.fetchBytes(it, headers, timeoutMs = timeoutMs) }
+                    val keyBytes = keyCache.computeIfAbsent(key.uri) {
+                        val fetched = upstream.fetchBytes(it, headers, timeoutMs = timeoutMs)
+                        if (fetched.size != 16) throw IOException("Clave AES-128 inválida (${fetched.size} bytes)")
+                        fetched
+                    }
                     data = decryptAes128(data, keyBytes, key.iv ?: HlsPlaylist.sequenceIv(segment.sequence))
                 } else if (key != null && key.method != "AES-128") {
                     // Un vivo puede pasar a DRM en una recarga del playlist
@@ -595,7 +840,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     stats?.sourceError("Segmento ${segment.sequence}: encriptación ${key.method}", lostVideo = true)
                     return null
                 }
-                return if (fragmentedMp4) data else stripToTsSync(data)
+                return if (fragmentedMp4 || com.personal.castly.core.stream.remux.PackedAudio.looksLikePackedAudio(data)) data else stripToTsSync(data)
             } catch (e: IOException) {
                 Log.w(TAG, "Segmento ${segment.sequence} intento $attempt fallo: ${e.message}")
                 if (!cancelled.get()) stats?.sourceError("Segmento ${segment.sequence} (intento $attempt de $attempts): ${e.message}")
@@ -612,11 +857,23 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         private const val PREFETCH_SEGMENTS = 2
         /** Descargas simultáneas: con 3 un segmento lento no deja al TV sin datos. */
         private const val PARALLEL_DOWNLOADS = 3
+        private const val SHARED_DOWNLOAD_THREADS = 6
+        /** Presupuesto de memoria compartida para cachear segmentos crudos por sesión. */
+        internal const val SEGMENT_CACHE_MAX_BYTES = 28L * 1024L * 1024L
         /** Lo que llega a bajar una conexión por adelantado, más el que está enviando. */
         private const val SEGMENT_CACHE_SIZE = PARALLEL_DOWNLOADS + PREFETCH_SEGMENTS + 1
         /** Descargas simultáneas del audio aparte (sus segmentos también pasan por el cache). */
         private const val AUDIO_PARALLEL = 2
         private const val AUDIO_CACHE_SIZE = AUDIO_PARALLEL + 2
+        private val downloadPool: ExecutorService = ThreadPoolExecutor(
+            SHARED_DOWNLOAD_THREADS,
+            SHARED_DOWNLOAD_THREADS,
+            30L,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue()
+        ) { task ->
+            Thread(task, "hls-download").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
         private const val VOD_SEGMENT_ATTEMPTS = 3
         /** Segmentos perdidos seguidos con que un VOD se da por cortado. */
         private const val MAX_DROPPED_IN_A_ROW = 5
@@ -635,6 +892,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         private const val KEEPALIVE_AFTER_MS = 2_000L
         private const val TS_PACKET = 188
         private const val WRITE_SLICE = 64 * 1024
+        /** Máximo de relleno nulo aceptado entre segmentos consecutivos para retomar por Range. */
+        private const val MAX_RESUME_GAP = 64 * 1024L
 
         /** Paquete MPEG-TS nulo (PID 0x1FFF): los decodificadores lo descartan sin más. */
         private val NULL_PACKET = ByteArray(TS_PACKET) { 0xFF.toByte() }.apply {

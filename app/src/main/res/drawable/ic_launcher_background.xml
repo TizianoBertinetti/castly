@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Fondo del ícono adaptativo: papel claro -->
+<!-- Fondo del ícono adaptativo: tinta oscura estilo StreamerHub -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#F2EEE6" />
+    <solid android:color="#23211D" />
 </shape>

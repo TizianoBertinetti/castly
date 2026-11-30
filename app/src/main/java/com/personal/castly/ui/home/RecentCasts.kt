@@ -4,6 +4,7 @@ import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,12 +28,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,25 +45,29 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.personal.castly.data.history.CastHistoryEntry
+import com.personal.castly.ui.theme.Castly
+import com.personal.castly.ui.theme.tabular
+import java.time.LocalDate
 
-/** Amarillo de los mensajes de Minecraft, con sombra para leerse sobre el rojo y el negro. */
+/** Amarillo cálido del saludo interactivo sobre encabezados oscuros. */
 private val SplashYellow = Color(0xFFFFEB3B)
 
-/** El mensaje amarillo del encabezado: inclinado. Anima una vez al entrar o cambiar y respeta reducir animaciones. */
+/** Saludo/splash del encabezado: arranca con el del día (o el primero) y cambia al tocarlo. */
 @Composable
 fun SplashText(modifier: Modifier = Modifier) {
-    var text by rememberSaveable { mutableStateOf(Splashes.pick()) }
+    var text by rememberSaveable {
+        mutableStateOf(Splashes.specialFor(LocalDate.now()) ?: Splashes.messages.first())
+    }
     val scale = remember { Animatable(1f) }
     val context = LocalContext.current
     val reduceMotion = remember(context) {
@@ -77,25 +83,38 @@ fun SplashText(modifier: Modifier = Modifier) {
     LaunchedEffect(text) {
         if (!reduceMotion) {
             scale.snapTo(1f)
-            scale.animateTo(1.08f, animationSpec = tween(250, easing = FastOutSlowInEasing))
-            scale.animateTo(1f, animationSpec = tween(250, easing = FastOutSlowInEasing))
+            scale.animateTo(1.06f, animationSpec = tween(220, easing = FastOutSlowInEasing))
+            scale.animateTo(1f, animationSpec = tween(220, easing = FastOutSlowInEasing))
         } else {
             scale.snapTo(1f)
         }
     }
 
+    val isLight = Castly.colors.isLight
+    val shadowPx = with(LocalDensity.current) { 1.dp.toPx() }
+    val textColor = if (isLight) Castly.colors.accentText else SplashYellow
+    val textStyle = if (isLight) {
+        MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+    } else {
+        MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Bold,
+            shadow = Shadow(Color(0xD90B0B0B), Offset(shadowPx, shadowPx), shadowPx)
+        )
+    }
+
     Text(
         text = text,
-        style = MaterialTheme.typography.titleSmall.copy(
-            fontWeight = FontWeight.Bold,
-            shadow = Shadow(Color(0xCC1A1A1A), Offset(2f, 2f), 0f)
-        ),
-        color = SplashYellow,
+        style = textStyle,
+        color = textColor,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .rotate(-12f)
             .scale(scale.value)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { text = Splashes.next(text) }
+            .clickable(
+                onClickLabel = "Cambiar frase",
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { text = Splashes.next(text) }
     )
 }
 
@@ -107,22 +126,27 @@ fun RecentCastsRow(
     onRecastFromStart: (CastHistoryEntry) -> Unit,
     onQueue: (CastHistoryEntry) -> Unit,
     onOpenPage: (CastHistoryEntry) -> Unit,
-    onRemove: (CastHistoryEntry) -> Unit
+    onRemove: (CastHistoryEntry) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    showTitle: Boolean = true
 ) {
     Column {
-        Text(
-            "Últimos enviados",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
-        )
+        if (showTitle) {
+            Text(
+                "Seguir viendo",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = horizontalPadding, bottom = 8.dp)
+            )
+        }
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(entries, key = { "${it.castAtMs}-${it.streamUrl.hashCode()}" }) { entry ->
                 RecentCastCard(
-                    entry,
+                    entry = entry,
                     onRecast = { onRecast(entry) },
                     onRecastFromStart = { onRecastFromStart(entry) },
                     onQueue = { onQueue(entry) },
@@ -131,7 +155,7 @@ fun RecentCastsRow(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
@@ -146,70 +170,107 @@ private fun RecentCastCard(
     onRemove: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
+    val cardWidth = (214f * LocalDensity.current.fontScale.coerceIn(1f, 1.35f)).dp
+    val resumeAt = entry.resumeAtMs
+
     Box {
-        Row(
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, Castly.colors.divider),
             modifier = Modifier
-                .width(240.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .combinedClickable(onClick = onRecast, onLongClick = { menu = true }, onLongClickLabel = "Más opciones")
-                .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .width(cardWidth)
+                .combinedClickable(
+                    onClick = onRecast,
+                    onLongClick = { menu = true },
+                    onLongClickLabel = "Opciones de ${entry.title}"
+                )
         ) {
-            Box(
-                modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    entry.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val resumeAt = entry.resumeAtMs
-                Text(
-                    resumeAt?.let { "Quedó en ${clock(it)}" } ?: listOfNotNull(siteName(entry.pageUrl), entry.deviceName).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (resumeAt != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (resumeAt != null) {
+            Column {
+                Row(
+                    modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = resumeAt?.let { "Quedó en ${clock(it)}" }
+                                ?: listOfNotNull(siteName(entry.pageUrl), entry.deviceName).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall.tabular(),
+                            color = if (resumeAt != null) Castly.colors.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { menu = true },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Opciones de ${entry.title}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                if (resumeAt != null && entry.durationMs > 0L) {
                     LinearProgressIndicator(
                         progress = { (resumeAt.toFloat() / entry.durationMs).coerceIn(0f, 1f) },
-                        modifier = Modifier.padding(top = 4.dp).fillMaxWidth().height(3.dp),
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         drawStopIndicator = {}
                     )
                 }
             }
-            IconButton(
-                onClick = { menu = true },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    Icons.Default.MoreVert,
-                    contentDescription = "Opciones de ${entry.title}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(
-                text = { Text(entry.resumeAtMs?.let { "Seguir desde ${clock(it)}" } ?: "Mandar al TV") },
+                text = { Text(resumeAt?.let { "Seguir desde ${clock(it)}" } ?: "Mandar al TV") },
                 onClick = { menu = false; onRecast() }
             )
-            if (entry.resumeAtMs != null) DropdownMenuItem(text = { Text("Desde el principio") }, onClick = { menu = false; onRecastFromStart() })
-            DropdownMenuItem(text = { Text("Agregar a la cola") }, onClick = { menu = false; onQueue() })
-            if (entry.pageUrl != null) DropdownMenuItem(text = { Text("Abrir la página") }, onClick = { menu = false; onOpenPage() })
-            DropdownMenuItem(text = { Text("Sacar de la lista") }, onClick = { menu = false; onRemove() })
+            if (resumeAt != null) {
+                DropdownMenuItem(
+                    text = { Text("Desde el principio") },
+                    onClick = { menu = false; onRecastFromStart() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Agregar a la cola") },
+                onClick = { menu = false; onQueue() }
+            )
+            if (entry.pageUrl != null) {
+                DropdownMenuItem(
+                    text = { Text("Abrir la página") },
+                    onClick = { menu = false; onOpenPage() }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Sacar de la lista") },
+                onClick = { menu = false; onRemove() }
+            )
         }
     }
 }

@@ -10,15 +10,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Tv
@@ -29,7 +30,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.personal.castly.ui.theme.BrandTitle
+import com.personal.castly.ui.theme.Castly
 import kotlinx.coroutines.launch
 
 private data class OnboardingStep(
@@ -48,17 +54,17 @@ private data class OnboardingStep(
 private val steps = listOf(
     OnboardingStep(
         title = "Videos a tu Smart TV",
-        description = "Castly busca videos en páginas web y los manda a reproducir en tu tele por DLNA, directo y sin cables.",
+        description = "Castly busca videos en páginas web y los manda a reproducir en tu TV por DLNA, directo y sin cables.",
         icon = Icons.Default.Tv
     ),
     OnboardingStep(
         title = "Misma red Wi-Fi",
-        description = "Asegurate de que el celular y la tele estén conectados a la misma red Wi-Fi en tu casa (no uses datos móviles).",
+        description = "Asegurate de que el celular y el TV estén conectados a la misma red Wi-Fi en tu casa (no uses datos móviles).",
         icon = Icons.Default.Wifi
     ),
     OnboardingStep(
         title = "Cómo mandar",
-        description = "Al reproducir un video en el navegador o inicio, tocá 'Enviar al TV', elegí tu tele y manejá todo con el control remoto.",
+        description = "Al reproducir un video en el navegador o inicio, tocá 'Enviar al TV', elegí tu TV y manejá todo con el control remoto.",
         icon = Icons.Default.Cast
     )
 )
@@ -69,6 +75,7 @@ fun OnboardingScreen(
 ) {
     val pagerState = rememberPagerState(pageCount = { steps.size })
     val scope = rememberCoroutineScope()
+    var finished by remember { mutableStateOf(false) }
 
     BackHandler(enabled = pagerState.currentPage > 0) {
         scope.launch {
@@ -80,8 +87,7 @@ fun OnboardingScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .safeDrawingPadding()
             .padding(24.dp)
     ) {
         Row(
@@ -103,11 +109,11 @@ fun OnboardingScreen(
                         .background(MaterialTheme.colorScheme.primary)
                 )
             }
-            TextButton(onClick = onFinish) {
+            TextButton(onClick = { if (!finished) { finished = true; onFinish() } }) {
                 Text(
                     text = "Saltar",
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    color = Castly.colors.accentText
                 )
             }
         }
@@ -122,6 +128,7 @@ fun OnboardingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
@@ -190,7 +197,10 @@ fun OnboardingScreen(
         Button(
             onClick = {
                 if (isLastPage) {
-                    onFinish()
+                    if (!finished) {
+                        finished = true
+                        onFinish()
+                    }
                 } else {
                     scope.launch {
                         pagerState.animateScrollToPage(pagerState.currentPage + 1)

@@ -94,6 +94,22 @@ class HlsPlaylistTest {
     }
 
     @Test
+    fun `master expone multi idioma de subtitulos en options ordenado por preferencia`() {
+        val text = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",LANGUAGE="en",URI="subs/en.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",LANGUAGE="fr",URI="subs/fr.m3u8"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="Español Latino",LANGUAGE="es-419",URI="subs/lat.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,SUBTITLES="s"
+            720.m3u8
+        """.trimIndent()
+        val opts = HlsPlaylist.options(text, "https://cdn.example.com/master.m3u8")
+        assertTrue(opts.hasSpanishSubtitles)
+        assertEquals(listOf("https://cdn.example.com/subs/lat.m3u8", "https://cdn.example.com/subs/en.m3u8", "https://cdn.example.com/subs/fr.m3u8"), opts.subtitles.map { it.url })
+        assertEquals("Español Latino", opts.subtitles.first().label)
+    }
+
+    @Test
     fun `EXT-X-MAP con BYTERANGE`() {
         val p = HlsPlaylist.parseMedia(
             """
@@ -200,5 +216,77 @@ class HlsPlaylistTest {
         val attrs = HlsPlaylist.parseAttributes("""BANDWIDTH=1,CODECS="avc1.4d401e,mp4a.40.2",RESOLUTION=1x2""")
         assertEquals("avc1.4d401e,mp4a.40.2", attrs["CODECS"])
         assertEquals("1x2", attrs["RESOLUTION"])
+    }
+
+    @Test
+    fun `conserva EXT-X-MAP por segmento entre discontinuidades`() {
+        val playlist = HlsPlaylist.parseMedia(
+            """
+            #EXTM3U
+            #EXT-X-MAP:URI="init1.mp4",BYTERANGE="500@0"
+            #EXTINF:4.0,
+            seg1.m4s
+            #EXT-X-DISCONTINUITY
+            #EXT-X-MAP:URI="init2.mp4"
+            #EXTINF:4.0,
+            seg2.m4s
+            #EXT-X-ENDLIST
+            """.trimIndent(),
+            "https://cdn.example.com/v/list.m3u8"
+        )
+        assertEquals("https://cdn.example.com/v/init1.mp4", playlist.initSegmentUrl)
+        assertEquals(0L until 500L, playlist.initByteRange)
+        assertEquals(HlsInitMap("https://cdn.example.com/v/init1.mp4", 0L until 500L), playlist.segments[0].initMap)
+        assertEquals(HlsInitMap("https://cdn.example.com/v/init2.mp4", null), playlist.segments[1].initMap)
+        assertTrue(playlist.segments[1].discontinuity)
+    }
+
+    @Test
+    fun `master conserva audio muxed sin URI frente a audio externo en options y parseMaster`() {
+        val mixedMaster = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Español",LANGUAGE="es",DEFAULT=YES
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",URI="audio/en.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,AUDIO="aud"
+            720/index.m3u8
+        """.trimIndent()
+        val opts = HlsPlaylist.options(mixedMaster, "https://cdn.example.com/master.m3u8")
+        assertEquals(listOf("es", "en"), opts.audios.map { it.key })
+
+        // Por defecto gana el audio muxed en español: no usa audio separado externo
+        val defaultVariant = HlsPlaylist.parseMaster(mixedMaster, "https://cdn.example.com/master.m3u8").single()
+        assertFalse(defaultVariant.separateAudio)
+        assertNull(defaultVariant.audioUrl)
+        assertTrue(defaultVariant.audioSpanish)
+
+        // Si elige el externo ("en"), sí usa su URI
+        val engVariant = HlsPlaylist.parseMaster(mixedMaster, "https://cdn.example.com/master.m3u8", audioKey = "en").single()
+        assertTrue(engVariant.separateAudio)
+        assertEquals("https://cdn.example.com/audio/en.m3u8", engVariant.audioUrl)
+        assertFalse(engVariant.audioSpanish)
+    }
+
+    @Test
+    fun `tolera IV malformado o largo e ignora byteranges con largo cero`() {
+        val playlist = HlsPlaylist.parseMedia(
+            """
+            #EXTM3U
+            #EXT-X-MAP:URI="init.mp4",BYTERANGE="0@0"
+            #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0xZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ1234
+            #EXT-X-BYTERANGE:0@100
+            #EXTINF:4.0,
+            seg0.aac
+            #EXT-X-ENDLIST
+            """.trimIndent(),
+            "https://cdn.example.com/v/list.m3u8"
+        )
+        assertNull(playlist.initByteRange)
+        assertNull(playlist.segments.single().key?.iv)
+        assertNull(playlist.segments.single().byteRange)
+
+        // PackedAudio reconocible no debe pasarse por stripToTsSync aunque tenga byte 0x47 adentro (B4-39)
+        val aacAdts = ByteArray(20).apply { this[0] = 0xFF.toByte(); this[1] = 0xF1.toByte(); this[5] = 0x47 }
+        assertTrue(com.personal.castly.core.stream.remux.PackedAudio.looksLikePackedAudio(aacAdts))
+        assertFalse(com.personal.castly.core.stream.remux.PackedAudio.looksLikePackedAudio(ByteArray(400).apply { this[0] = 0x47 }))
     }
 }

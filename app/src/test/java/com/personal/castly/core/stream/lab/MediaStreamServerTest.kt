@@ -1,8 +1,10 @@
 package com.personal.castly.core.stream.lab
 
 import com.personal.castly.core.stream.HlsStreamer
+import com.personal.castly.core.stream.LocalMediaSource
 import com.personal.castly.core.stream.MediaStreamServer
 import com.personal.castly.core.stream.StreamStats
+import com.personal.castly.core.stream.Subtitles
 import com.personal.castly.core.stream.UpstreamClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -11,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
@@ -287,6 +290,115 @@ class MediaStreamServerTest {
         assertEquals(0L, MediaStreamServer.rangeStart(null))
         assertEquals(0L, MediaStreamServer.rangeStart("bytes=-500")) // sufijo: no aplica a un stream sin fin
         assertEquals(0L, MediaStreamServer.rangeStart("basura"))
+    }
+
+    @Test
+    fun staleVodRangeReturns200AndSafeContentRangeNeverOverflows() {
+        assertEquals("bytes ${Long.MAX_VALUE - 5}-${Long.MAX_VALUE}/*", MediaStreamServer.safeContentRange(Long.MAX_VALUE - 5))
+        val index = HlsStreamer.ResumeIndex().apply { record(0L, 0L, 1880) }
+        assertEquals(0L to 500L, index.locate(500L))
+        assertEquals(1L to 0L, index.locate(1880L + 1024L))
+        assertEquals(null, index.locate(1880L + 200_000L))
+
+        val hugeRange = request("GET", "bytes=99999999-")
+        assertEquals(200, hugeRange.status)
+    }
+
+    @Test
+    fun segmentCacheKeySeparatesRecycledLiveSequencesAndClearEmptiesCache() {
+        val streamer = HlsStreamer(UpstreamClient())
+        val seg0 = com.personal.castly.core.stream.HlsSegment("https://cdn/chunk_0.ts", 4.0, 0L, null, null, false)
+        val seg6 = com.personal.castly.core.stream.HlsSegment("https://cdn/chunk_0.ts", 4.0, 6L, null, null, false)
+        assertTrue(streamer.cacheKey(seg0) != streamer.cacheKey(seg6))
+
+        val cache = HlsStreamer.SegmentCache(capacity = 4)
+        var loads = 0
+        val bytes = byteArrayOf(0x47, 1, 2)
+        assertArrayEquals(bytes, cache.load(streamer.cacheKey(seg0)) { loads++; bytes })
+        assertArrayEquals(bytes, cache.load(streamer.cacheKey(seg0)) { loads++; bytes })
+        assertEquals(1, loads)
+        cache.clear()
+        assertArrayEquals(bytes, cache.load(streamer.cacheKey(seg0)) { loads++; bytes })
+        assertEquals(2, loads)
+    }
+
+    @Test
+    fun sessionIdOfAcceptsAbsoluteFormHttpTargets() {
+        assertEquals("abc123", MediaStreamServer.sessionIdOf("http://192.168.1.20:46000/abc123/stream.ts"))
+        assertEquals("abc123", MediaStreamServer.sessionIdOf("http://192.168.1.20:46000/abc123/stream.ts?x=1"))
+        assertEquals("abc123", MediaStreamServer.sessionIdOf("/abc123/stream.ts"))
+    }
+
+    @Test
+    fun stopMarksActiveStreamAsClosedByApp() {
+        cdn.override = { p -> if (p.endsWith(".ts")) Thread.sleep(300); null }
+        session = MediaStreamServer.prepareHls(cdn.baseUrl + "ts/index.m3u8", emptyMap())
+        path = URL(MediaStreamServer.urlFor(session)).file
+        openAndRead(32_000).use {
+            MediaStreamServer.stop()
+            val end = ended(session.stats, 1).end.orEmpty()
+            assertEquals("la cortó Castly (stop, salto u otro video)", end)
+        }
+    }
+
+    @Test
+    fun prepareLocalFileSupportsHeadFullGetRanges416AndShiftedSubtitles() {
+        val data = ByteArray(100) { i -> (i and 0xFF).toByte() }
+        val localSource = object : LocalMediaSource {
+            override val sizeBytes: Long = data.size.toLong()
+            override val mimeType: String = "video/x-matroska"
+            override val displayName: String = "pelicula.mkv"
+            override fun open(offsetBytes: Long): InputStream =
+                ByteArrayInputStream(data, offsetBytes.toInt(), data.size - offsetBytes.toInt())
+        }
+        val baseSession = MediaStreamServer.prepareLocalFile("content://media/external/video/9", localSource)
+        val track = Subtitles.Track(
+            cues = listOf(Subtitles.Cue(2_000L, 4_000L, "Hola local")),
+            source = "content://subs/es.srt",
+            language = "es",
+            shiftMs = 500L
+        )
+        session = MediaStreamServer.withSubtitles(baseSession, track)
+        val url = MediaStreamServer.urlFor(session)
+        assertTrue(url, url.endsWith("/video.mkv"))
+        path = URL(url).file
+
+        val head = request("HEAD")
+        assertEquals(200, head.status)
+        assertEquals("video/x-matroska", head.headers["content-type"])
+        assertEquals("100", head.headers["content-length"])
+        assertEquals("bytes", head.headers["accept-ranges"])
+        assertTrue(head.headers["captioninfo.sec"].orEmpty().endsWith("/sub.srt"))
+        assertEquals(0, head.body.size)
+
+        val full = request("GET")
+        assertEquals(200, full.status)
+        assertArrayEquals(data, full.body)
+
+        val mid = request("GET", "bytes=10-29")
+        assertEquals(206, mid.status)
+        assertEquals("bytes 10-29/100", mid.headers["content-range"])
+        assertEquals("20", mid.headers["content-length"])
+        assertArrayEquals(data.copyOfRange(10, 30), mid.body)
+
+        val tail = request("GET", "bytes=50-")
+        assertEquals(206, tail.status)
+        assertEquals("bytes 50-99/100", tail.headers["content-range"])
+        assertArrayEquals(data.copyOfRange(50, 100), tail.body)
+
+        val suffix = request("GET", "bytes=-10")
+        assertEquals(206, suffix.status)
+        assertEquals("bytes 90-99/100", suffix.headers["content-range"])
+        assertArrayEquals(data.copyOfRange(90, 100), suffix.body)
+
+        val badRange = request("GET", "bytes=200-")
+        assertEquals(416, badRange.status)
+        assertEquals("bytes */100", badRange.headers["content-range"])
+
+        path = URL(MediaStreamServer.subtitlesUrlFor(session)!!).file
+        val sub = request("GET")
+        assertEquals(200, sub.status)
+        assertTrue(String(sub.body, Charsets.UTF_8).contains("00:00:02,500 --> 00:00:04,500"))
     }
 
     private companion object {

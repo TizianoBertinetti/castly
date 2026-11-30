@@ -8,6 +8,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
 
 /** Un video que se mandó al TV. */
 data class CastHistoryEntry(
@@ -30,7 +35,7 @@ data class CastHistoryEntry(
     val resumeAtMs: Long? get() = CastHistory.resumePoint(positionMs, durationMs)
 
     internal fun sameVideo(pageUrl: String?, streamUrl: String) =
-        (pageUrl != null && pageUrl == this.pageUrl) || streamUrl == this.streamUrl
+        streamUrl == this.streamUrl || (pageUrl != null && pageUrl == this.pageUrl && CastHistory.isSpecificPageUrl(pageUrl))
 }
 
 /**
@@ -47,16 +52,37 @@ object CastHistory {
     private const val MIN_RESUME_MS = 30_000L
     private const val END_MARGIN_MS = 60_000L
 
+    private val ioExecutor = Executors.newSingleThreadExecutor { Thread(it, "cast-history-io").apply { isDaemon = true } }
     private var file: File? = null
+    private var writeVersion = 0L
     private val _entries = MutableStateFlow<List<CastHistoryEntry>>(emptyList())
     val entries: StateFlow<List<CastHistoryEntry>> = _entries.asStateFlow()
 
     fun init(context: Context) {
-        file = File(context.filesDir, FILE)
-        val text = runCatching { file!!.readText() }.getOrDefault("")
-        _entries.value = decode(text)
-        // Historiales viejos guardaban cookies: se reescribe el archivo sin ellas
-        if (text.contains("cookie\u0002", ignoreCase = true)) save(_entries.value)
+        val target = File(context.filesDir, FILE)
+        synchronized(this) {
+            file = target
+        }
+        ioExecutor.execute {
+            val text = runCatching { target.takeIf { it.exists() }?.readText().orEmpty() }.getOrDefault("")
+            val decoded = decode(text)
+            val shouldMigrate = synchronized(this@CastHistory) {
+                if (writeVersion != 0L) false
+                else {
+                    _entries.value = decoded
+                    text.contains("cookie\u0002", ignoreCase = true)
+                }
+            }
+            // Historiales viejos guardaban cookies: se reescribe el archivo sin ellas
+            if (shouldMigrate) writeAtomically(target, encode(decoded))
+        }
+    }
+
+    internal fun isSpecificPageUrl(url: String): Boolean {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return true
+        return uri.rawPath.orEmpty().trimEnd('/').isNotEmpty() ||
+            !uri.rawQuery.isNullOrEmpty() ||
+            !uri.rawFragment.isNullOrEmpty()
     }
 
     /** "Borrar datos de navegación": el historial no guarda cookies, pero sí qué se vio. */
@@ -69,16 +95,29 @@ object CastHistory {
         positionMs.takeIf { durationMs > 0 && it >= MIN_RESUME_MS && it < durationMs - END_MARGIN_MS }
 
     /**
-     * Guarda un cast que arrancó bien. El mismo video (misma página o stream) sube al principio y
-     * conserva hasta dónde se había visto.
+     * Guarda un cast que arrancó bien. El mismo video (misma página específica o stream) sube al
+     * principio y conserva hasta dónde se había visto, salvo que [resetProgress] sea true.
      */
     @Synchronized
-    fun record(video: VideoUrl, title: String, deviceName: String, now: Long = System.currentTimeMillis()) {
+    fun record(
+        video: VideoUrl,
+        title: String,
+        deviceName: String,
+        now: Long = System.currentTimeMillis(),
+        resetProgress: Boolean = false
+    ) {
         val previous = _entries.value.firstOrNull { it.sameVideo(video.pageUrl, video.url) }
         // Las URLs resueltas de YouTube vencen: lo que vale es la página
         val entry = CastHistoryEntry(
-            title, video.pageUrl, video.url, video.type, video.headers.filterKeys { it.lowercase() in KEPT_HEADERS },
-            deviceName, now, previous?.positionMs ?: 0, previous?.durationMs ?: 0
+            title = title,
+            pageUrl = video.pageUrl,
+            streamUrl = video.url,
+            type = video.type,
+            headers = video.headers.filterKeys { it.lowercase() in KEPT_HEADERS },
+            deviceName = deviceName,
+            castAtMs = now,
+            positionMs = if (resetProgress) 0L else (previous?.positionMs ?: 0L),
+            durationMs = if (resetProgress) 0L else (previous?.durationMs ?: 0L)
         )
         save(listOf(entry) + _entries.value.filterNot { it === previous })
     }
@@ -104,34 +143,42 @@ object CastHistory {
     }
 
     private fun save(entries: List<CastHistoryEntry>) {
+        writeVersion++
         val trimmed = entries.take(MAX_ENTRIES)
         _entries.value = trimmed
         val target = file ?: return
-        runCatching { target.writeText(encode(trimmed)) }.onFailure { Log.w(TAG, "No se pudo guardar el historial: ${it.message}") }
+        val payload = encode(trimmed)
+        ioExecutor.execute { writeAtomically(target, payload) }
     }
+
+    internal fun flushForTest() {
+        ioExecutor.submit {}.get()
+    }
+
+    internal fun writeAtomically(target: File, payload: String) =
+        HistoryTsv.writeAtomically(target, payload)
 
     // Sin "cookie": quedaban en texto plano en el archivo. Al retomar, UpstreamClient las toma del
     // CookieManager del WebView, así que no hacen falta.
-    private val KEPT_HEADERS = setOf("referer", "origin", "user-agent")
+    private val KEPT_HEADERS get() = HistoryTsv.KEPT_HEADERS
 
     internal fun encode(entries: List<CastHistoryEntry>): String = entries.joinToString("\n") { e ->
         listOf(
             e.castAtMs.toString(), e.title, e.pageUrl.orEmpty(), e.streamUrl, e.type.name, e.deviceName,
-            e.headers.entries.joinToString("\u0001") { "${it.key}\u0002${it.value}" },
+            HistoryTsv.encodeHeaders(e.headers),
             e.positionMs.toString(), e.durationMs.toString()
-        ).joinToString("\t") { escape(it) }
+        ).joinToString("\t") { HistoryTsv.escape(it) }
     }
 
     internal fun decode(text: String): List<CastHistoryEntry> = text.lines().filter { it.isNotBlank() }.mapNotNull { line ->
-        val f = line.split('\t').map { unescape(it) }
+        val f = line.split('\t').map { HistoryTsv.unescape(it) }
         if (f.size < 7) return@mapNotNull null
         CastHistoryEntry(
             title = f[1],
             pageUrl = f[2].ifEmpty { null },
             streamUrl = f[3],
             type = StreamType.entries.firstOrNull { it.name == f[4] } ?: StreamType.UNKNOWN,
-            headers = f[6].split('\u0001').filter { '\u0002' in it }.associate { it.substringBefore('\u0002') to it.substringAfter('\u0002') }
-                .filterKeys { it.lowercase() in KEPT_HEADERS },
+            headers = HistoryTsv.decodeHeaders(f[6]),
             deviceName = f[5],
             castAtMs = f[0].toLongOrNull() ?: 0L,
             // Las líneas de antes de guardar el progreso tienen 7 campos
@@ -139,16 +186,33 @@ object CastHistory {
             durationMs = f.getOrNull(8)?.toLongOrNull() ?: 0L
         )
     }
+}
 
-    private fun escape(s: String) = s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+/** Utilidades compartidas de serialización TSV y escritura atómica para historial y cola. */
+internal object HistoryTsv {
 
-    private fun unescape(s: String): String {
+    private const val TAG = "HistoryTsv"
+    val KEPT_HEADERS = setOf("referer", "origin", "user-agent")
+
+    fun encodeHeaders(headers: Map<String, String>): String =
+        headers.filterKeys { it.lowercase() in KEPT_HEADERS }
+            .entries.joinToString("\u0001") { "${it.key}\u0002${it.value}" }
+
+    fun decodeHeaders(raw: String): Map<String, String> =
+        raw.split('\u0001').filter { '\u0002' in it }
+            .associate { it.substringBefore('\u0002') to it.substringAfter('\u0002') }
+            .filterKeys { it.lowercase() in KEPT_HEADERS }
+
+    fun escape(s: String): String =
+        s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+    fun unescape(s: String): String {
         val out = StringBuilder()
         var i = 0
         while (i < s.length) {
             val c = s[i]
             if (c == '\\' && i + 1 < s.length) {
-                out.append(when (s[i + 1]) { 't' -> '\t'; 'n' -> '\n'; else -> s[i + 1] })
+                out.append(when (s[i + 1]) { 't' -> '\t'; 'n' -> '\n'; 'r' -> '\r'; else -> s[i + 1] })
                 i += 2
             } else {
                 out.append(c)
@@ -156,5 +220,23 @@ object CastHistory {
             }
         }
         return out.toString()
+    }
+
+    fun writeAtomically(target: File, payload: String) {
+        val dir = target.parentFile
+        var tmp: File? = null
+        try {
+            dir?.mkdirs()
+            tmp = File.createTempFile("${target.name}.", ".tmp", dir)
+            tmp.writeText(payload)
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
+            tmp?.delete()
+            Log.w(TAG, "No se pudo guardar ${target.name}: ${e.message}")
+        }
     }
 }

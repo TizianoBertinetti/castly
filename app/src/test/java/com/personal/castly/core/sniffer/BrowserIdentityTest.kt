@@ -21,4 +21,22 @@ class BrowserIdentityTest {
         val chrome = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         assertEquals(chrome, BrowserIdentity.chromeLike(chrome))
     }
+
+    @Test
+    fun desktopLikeExtractsChromeVersionAndRemovesMobileTokens() {
+        val webView = "Mozilla/5.0 (Linux; Android 14; moto g56 5G; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Safari/537.36",
+            BrowserIdentity.desktopLike(webView)
+        )
+    }
+
+    @Test
+    fun desktopLikeFallsBackWhenChromeTokenMissing() {
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            BrowserIdentity.desktopLike("CustomWebView/1.0")
+        )
+    }
 }

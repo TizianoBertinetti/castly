@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
@@ -19,12 +20,15 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Mantiene vivo el proceso (y el servidor del stream) mientras se castea, y muestra los
@@ -35,8 +39,8 @@ import kotlinx.coroutines.launch
  * cada pocos segundos). Por eso el servicio retiene un wake lock y un Wi-Fi lock mientras existe.
  * El servidor lo apaga CastManager, no este servicio.
  *
- * La MediaSession es local y no reproduce audio en el celular: los botones físicos de volumen
- * siguen controlando el volumen del celular, nunca el del TV.
+ * La MediaSession usa un VolumeProvider remoto: mientras dura el cast, los botones físicos de
+ * volumen del celular controlan el volumen del TV (pasos de 5 entre 0 y 100).
  */
 class CastPlaybackService : Service() {
 
@@ -48,13 +52,19 @@ class CastPlaybackService : Service() {
 
     /** Lo que se ve en la notificación: se re-publica solo si cambia (la posición va por PlaybackState). */
     private var shownKey: NotificationKey? = null
+    private var sawCasting = false
+    private var mediaProjectionActive = false
+    private var lastStartId = -1
+    private var remoteVolumeAttached = false
+    private var pauseRelaxJob: Job? = null
 
     private data class NotificationKey(
         val title: String,
         val deviceName: String,
         val isPlaying: Boolean,
         val isBuffering: Boolean,
-        val canSeek: Boolean
+        val canSeek: Boolean,
+        val isScreenMirroring: Boolean
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -67,30 +77,55 @@ class CastPlaybackService : Service() {
         mediaSession = MediaSession(this, "CastlyCast").apply {
             setCallback(SessionCallback())
             setSessionActivity(openAppIntent())
-            // Las teclas de volumen del celular manejan el volumen de la TV mientras dura el cast (UI-Vol)
-            setPlaybackToRemote(tvVolume)
             isActive = true
         }
 
         val initial = CastManager.sessionState.value
-        val notification = buildNotification(initial)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        promoteToForeground(initial, includeMediaProjection = false)
         acquireLocks()
         // El wake lock vence a las MAX_LOCK_MS: mientras el servicio vive se renueva, así una película
         // larga no se corta cuando el celular duerme (C-6)
         scope.launch {
             while (true) {
                 delay(MAX_LOCK_MS / 2)
-                wakeLock?.acquire(MAX_LOCK_MS)
+                if (CastManager.sessionState.value.isCasting) {
+                    wakeLock?.takeIf { it.isHeld }?.acquire(MAX_LOCK_MS)
+                }
             }
+        }
+        // Resguardo por si el servicio arranca sin llegar a castear (no quedar zombi con locks)
+        scope.launch {
+            delay(IDLE_STOP_MS)
+            if (!sawCasting && !CastManager.sessionState.value.isCasting) stopSelfCleanly()
         }
 
         scope.launch {
             CastManager.sessionState.collect { state ->
+                if (state.isCasting) {
+                    sawCasting = true
+                } else if (sawCasting) {
+                    pauseRelaxJob?.cancel()
+                    pauseRelaxJob = null
+                    stopSelfCleanly()
+                    return@collect
+                }
+                if (state.isCasting && !state.isScreenMirroring && mediaProjectionActive) {
+                    mediaProjectionActive = false
+                    promoteToForeground(state, includeMediaProjection = false)
+                }
+                if (state.isPlaying || state.isBuffering || state.isScreenMirroring) {
+                    pauseRelaxJob?.cancel()
+                    pauseRelaxJob = null
+                    ensureWifiLock()
+                } else if (state.isCasting && pauseRelaxJob == null) {
+                    pauseRelaxJob = scope.launch {
+                        delay(PAUSE_WIFI_RELAX_MS)
+                        val latest = CastManager.sessionState.value
+                        if (latest.isCasting && !latest.isPlaying && !latest.isBuffering && !latest.isScreenMirroring) {
+                            relaxWifiLock()
+                        }
+                    }
+                }
                 updateSession(state)
                 val key = state.toKey()
                 if (key != shownKey) {
@@ -102,6 +137,30 @@ class CastPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        val wantsProjection = intent?.getBooleanExtra(EXTRA_MEDIA_PROJECTION, false) == true
+        if (wantsProjection) {
+            mediaProjectionActive = true
+            sawCasting = true
+            try {
+                promoteToForeground(CastManager.sessionState.value, includeMediaProjection = true)
+                projectionReady.complete(true)
+            } catch (_: Exception) {
+                mediaProjectionActive = false
+                projectionReady.complete(false)
+            }
+        } else {
+            // Si llega un arranque nuevo reutilizando la instancia mientras se cerraba el cast previo, resincronizar
+            if (intent?.action == null) {
+                sawCasting = CastManager.sessionState.value.isCasting
+                if (!CastManager.sessionState.value.isScreenMirroring) mediaProjectionActive = false
+            }
+            // Cumple el contrato de startForegroundService incluso si llega sobre un servicio ya existente o cerrándose
+            promoteToForeground(
+                CastManager.sessionState.value,
+                includeMediaProjection = mediaProjectionActive && CastManager.sessionState.value.isScreenMirroring
+            )
+        }
         // Botones de la notificación en Android < 13 (desde 13 el sistema usa la MediaSession)
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
@@ -112,7 +171,31 @@ class CastPlaybackService : Service() {
         return START_NOT_STICKY // si el sistema mata el proceso, la sesión de cast ya no existe
     }
 
+    private fun promoteToForeground(state: CastSessionState, includeMediaProjection: Boolean) {
+        val notification = buildNotification(state)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val type = if (includeMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            }
+            startForeground(NOTIFICATION_ID, notification, type)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        shownKey = state.toKey()
+    }
+
+    private fun stopSelfCleanly() {
+        if (CastManager.sessionState.value.isCasting) return
+        mediaProjectionActive = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (lastStartId > 0) stopSelfResult(lastStartId) else stopSelf()
+    }
+
     override fun onDestroy() {
+        projectionReady.complete(false)
+        mediaProjectionActive = false
         scope.cancel()
         mediaSession.isActive = false
         mediaSession.release()
@@ -131,18 +214,36 @@ class CastPlaybackService : Service() {
     }
 
     private fun releaseLocks() {
+        pauseRelaxJob?.cancel()
+        pauseRelaxJob = null
         wakeLock?.takeIf { it.isHeld }?.release()
         wifiLock?.takeIf { it.isHeld }?.release()
         wakeLock = null
         wifiLock = null
     }
 
+    private fun ensureWifiLock() {
+        wifiLock?.takeIf { !it.isHeld }?.acquire()
+    }
+
+    private fun relaxWifiLock() {
+        wifiLock?.takeIf { it.isHeld }?.release()
+    }
+
     private fun togglePlayPause() {
-        if (CastManager.sessionState.value.isPlaying) CastManager.pause() else CastManager.play()
+        if (CastManager.sessionState.value.isPlaying) {
+            CastManager.pause()
+        } else {
+            ensureWifiLock()
+            CastManager.play()
+        }
     }
 
     private inner class SessionCallback : MediaSession.Callback() {
-        override fun onPlay() = CastManager.play()
+        override fun onPlay() {
+            ensureWifiLock()
+            CastManager.play()
+        }
         override fun onPause() = CastManager.pause()
         override fun onStop() = CastManager.stop()
         override fun onSeekTo(pos: Long) = CastManager.seekTo(pos)
@@ -174,16 +275,37 @@ class CastPlaybackService : Service() {
     }
 
     private fun updateSession(state: CastSessionState) {
-        state.volume?.let { if (it != tvVolume.currentVolume) tvVolume.currentVolume = it }
+        val vol = state.volume
+        if (vol != null) {
+            if (vol != tvVolume.currentVolume) tvVolume.currentVolume = vol
+            if (!remoteVolumeAttached) {
+                // Solo secuestra las teclas físicas cuando conocemos el volumen real del TV (evita saltar a 50)
+                mediaSession.setPlaybackToRemote(tvVolume)
+                remoteVolumeAttached = true
+            }
+        } else if (remoteVolumeAttached) {
+            mediaSession.setPlaybackToLocal(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+            )
+            remoteVolumeAttached = false
+        }
         val playbackState = when {
             state.isBuffering -> PlaybackState.STATE_BUFFERING
+            state.isScreenMirroring -> PlaybackState.STATE_PLAYING
             state.isPlaying -> PlaybackState.STATE_PLAYING
             state.isCasting -> PlaybackState.STATE_PAUSED
             else -> PlaybackState.STATE_CONNECTING
         }
-        var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
-        if (state.canSeek) {
+        var actions = if (state.isScreenMirroring) {
+            PlaybackState.ACTION_STOP
+        } else {
+            PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
+        }
+        if (state.canSeek && !state.isScreenMirroring) {
             actions = actions or PlaybackState.ACTION_SEEK_TO or
                 PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD
         }
@@ -193,12 +315,12 @@ class CastPlaybackService : Service() {
             // Con velocidad 1 el sistema extrapola la posición entre los polls de cada segundo
             .setState(
                 playbackState,
-                if (state.canSeek) state.positionMs else PlaybackState.PLAYBACK_POSITION_UNKNOWN,
-                if (state.isPlaying && !state.isBuffering) 1f else 0f,
+                if (state.canSeek && !state.isScreenMirroring) state.positionMs else PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                if (state.isPlaying && !state.isBuffering && !state.isScreenMirroring) 1f else 0f,
                 SystemClock.elapsedRealtime()
             )
         // Android 13+ arma los botones del panel con estas acciones (en el orden en que se agregan)
-        if (state.canSeek) {
+        if (state.canSeek && !state.isScreenMirroring) {
             builder.addCustomAction(customAction(ACTION_REWIND, "-10 s", R.drawable.ic_notif_rewind))
             builder.addCustomAction(customAction(ACTION_FORWARD, "+10 s", R.drawable.ic_notif_forward))
         }
@@ -209,7 +331,7 @@ class CastPlaybackService : Service() {
             .putString(MediaMetadata.METADATA_KEY_TITLE, state.titleOrDefault())
             .putString(MediaMetadata.METADATA_KEY_ARTIST, state.deviceLabel())
         // Sin duración (en vivo) el sistema no muestra barra de progreso
-        if (state.canSeek && state.durationMs > 0) {
+        if (state.canSeek && !state.isScreenMirroring && state.durationMs > 0) {
             metadata.putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
         }
         mediaSession.setMetadata(metadata.build())
@@ -231,20 +353,25 @@ class CastPlaybackService : Service() {
             .setOngoing(true)
 
         val compact = mutableListOf<Int>()
-        if (state.canSeek) {
-            builder.addAction(action(R.drawable.ic_notif_rewind, "-10 s", ACTION_REWIND))
+        if (state.isScreenMirroring) {
+            builder.addAction(action(R.drawable.ic_notif_stop, "Detener", ACTION_STOP))
             compact += 0
+        } else {
+            if (state.canSeek) {
+                builder.addAction(action(R.drawable.ic_notif_rewind, "-10 s", ACTION_REWIND))
+                compact += 0
+            }
+            compact += if (state.canSeek) 1 else 0
+            builder.addAction(
+                if (state.isPlaying) action(R.drawable.ic_notif_pause, "Pausar", ACTION_PLAY_PAUSE)
+                else action(R.drawable.ic_notif_play, "Reproducir", ACTION_PLAY_PAUSE)
+            )
+            if (state.canSeek) {
+                builder.addAction(action(R.drawable.ic_notif_forward, "+10 s", ACTION_FORWARD))
+                compact += 2
+            }
+            builder.addAction(action(R.drawable.ic_notif_stop, "Detener", ACTION_STOP))
         }
-        compact += if (state.canSeek) 1 else 0
-        builder.addAction(
-            if (state.isPlaying) action(R.drawable.ic_notif_pause, "Pausar", ACTION_PLAY_PAUSE)
-            else action(R.drawable.ic_notif_play, "Reproducir", ACTION_PLAY_PAUSE)
-        )
-        if (state.canSeek) {
-            builder.addAction(action(R.drawable.ic_notif_forward, "+10 s", ACTION_FORWARD))
-            compact += 2
-        }
-        builder.addAction(action(R.drawable.ic_notif_stop, "Detener", ACTION_STOP))
 
         builder.setStyle(
             Notification.MediaStyle()
@@ -282,21 +409,38 @@ class CastPlaybackService : Service() {
     }
 
     private fun CastSessionState.toKey() =
-        NotificationKey(titleOrDefault(), deviceLabel(), isPlaying, isBuffering, canSeek)
+        NotificationKey(titleOrDefault(), deviceLabel(), isPlaying, isBuffering, canSeek, isScreenMirroring)
 
     private fun CastSessionState.titleOrDefault() = videoTitle ?: "Castly"
 
     private fun CastSessionState.deviceLabel() = when {
         !isCasting -> "Conectando con el TV…"
+        isScreenMirroring && isBuffering -> "Conectando con ${deviceName ?: "el TV"}…"
+        isScreenMirroring -> "Transmitiendo pantalla en ${deviceName ?: "el TV"}"
         isBuffering -> "Cargando en ${deviceName ?: "el TV"}…"
         else -> "En ${deviceName ?: "el TV"}"
     }
 
     companion object {
+        const val EXTRA_MEDIA_PROJECTION = "com.personal.castly.cast.MEDIA_PROJECTION"
+
+        @Volatile
+        private var projectionReady: CompletableDeferred<Boolean> = CompletableDeferred()
+
+        fun prepareMediaProjectionStart() {
+            projectionReady = CompletableDeferred()
+        }
+
+        suspend fun awaitMediaProjectionReady(timeoutMs: Long = 5_000L): Boolean =
+            withTimeoutOrNull(timeoutMs) { projectionReady.await() } == true
+
         /** Lo que sube o baja cada toque de la tecla de volumen. */
         private const val VOLUME_STEP = 5
 
         private const val NOTIFICATION_ID = 1
+        private const val IDLE_STOP_MS = 5_000L
+        /** Tiempo en pausa tras el cual se relaja el Wi-Fi Lock hasta que el usuario reanude. */
+        private const val PAUSE_WIFI_RELAX_MS = 120_000L
         /** Tope de seguridad por si el servicio nunca se cierra; alcanza para una película o un partido largos. */
         private const val MAX_LOCK_MS = 4 * 60 * 60 * 1000L
         private const val CHANNEL_ID = "cast_playback"

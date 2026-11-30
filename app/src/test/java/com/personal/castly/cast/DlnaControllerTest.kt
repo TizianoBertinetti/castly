@@ -2,6 +2,7 @@ package com.personal.castly.cast
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,5 +134,19 @@ class DlnaControllerTest {
 
         assertFalse("Must never inject :-1 in URL", resolved.contains(":-1"))
         assertEquals("http://192.168.0.21/control/AVTransport", resolved)
+    }
+
+    @Test
+    fun `GetMute parsea respuestas booleanas UPnP y SetMute arma SOAP correcto`() {
+        assertEquals(true, DlnaController.parseMute("1"))
+        assertEquals(true, DlnaController.parseMute(" true "))
+        assertEquals(false, DlnaController.parseMute("0"))
+        assertEquals(false, DlnaController.parseMute("False"))
+        assertNull(DlnaController.parseMute("NOT_IMPLEMENTED"))
+
+        val muteBody = DlnaController.muteActionBody(true)
+        assertTrue("<u:SetMute xmlns:u=\"${DlnaController.RENDERING_CONTROL_NS}\">" in muteBody)
+        assertTrue("<Channel>Master</Channel><DesiredMute>1</DesiredMute>" in muteBody)
+        assertTrue("<DesiredMute>0</DesiredMute>" in DlnaController.muteActionBody(false))
     }
 }

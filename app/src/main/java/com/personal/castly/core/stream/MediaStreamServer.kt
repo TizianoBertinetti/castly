@@ -2,6 +2,10 @@ package com.personal.castly.core.stream
 
 import android.util.Log
 import com.personal.castly.core.sniffer.SplitStreams
+import com.personal.castly.core.stream.WebReceiverJson.bool
+import com.personal.castly.core.stream.WebReceiverJson.int
+import com.personal.castly.core.stream.WebReceiverJson.long
+import com.personal.castly.core.stream.WebReceiverJson.str
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -12,13 +16,16 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - /<id>/stream.mp4 HLS fMP4 convertido a MP4 fragmentado continuo
  *  - /<id>/video.mp4  Proxy de archivo progresivo con Range (MP4 con anti-hotlinking)
  *  - /<id>/live.ts    MPEG-TS que la página recibe por un WebSocket (players JSMpeg)
+ *  - /<id>/screen.ts  Transmisión en vivo de la pantalla del teléfono por MediaProjection
  *  - /<id>/sub.srt    Subtítulos del video (si tiene), corridos al inicio del stream
  */
 object MediaStreamServer {
@@ -38,7 +46,7 @@ object MediaStreamServer {
     private const val PREFERRED_PORT = 46000
     private const val COPY_BUFFER = 64 * 1024
 
-    enum class Kind { HLS_TS, HLS_FMP4, PROGRESSIVE, WEBSOCKET_TS }
+    enum class Kind { HLS_TS, HLS_FMP4, PROGRESSIVE, WEBSOCKET_TS, LOCAL_FILE, SCREEN_MIRROR }
 
     data class Session(
         val id: String,
@@ -57,15 +65,21 @@ object MediaStreamServer {
         /** Para el informe del cast; los saltos de HLS siguen sumando en el mismo. */
         val stats: StreamStats = StreamStats(),
         /** Subtítulos para el TV, si el video tiene en español. */
-        val subtitles: Subtitles.Track? = null
+        val subtitles: Subtitles.Track? = null,
+        /** Archivo de video en el teléfono (elegido con SAF). */
+        val localSource: LocalMediaSource? = null,
+        /** Canal en vivo desde el codificador H.264/AAC cuando se transmite la pantalla. */
+        val screenMirrorHub: ScreenMirrorHub? = null,
+        /** Índice de rutas y claves para proxy HLS nativo (`.m3u8` para Safari/iOS). */
+        val nativeHls: HlsNativeProxy.State = HlsNativeProxy.State()
     ) {
-        val isHls: Boolean get() = kind != Kind.PROGRESSIVE
-        val isLive: Boolean get() = kind == Kind.WEBSOCKET_TS || hls?.playlist?.isLive == true
+        val isHls: Boolean get() = kind != Kind.PROGRESSIVE && kind != Kind.LOCAL_FILE
+        val isLive: Boolean get() = kind == Kind.WEBSOCKET_TS || kind == Kind.SCREEN_MIRROR || hls?.playlist?.isLive == true
         /** Duracion total conocida (solo HLS VOD); 0 si se desconoce. */
         val durationSec: Double get() = hls?.playlist?.takeIf { !it.isLive }?.totalDurationSec ?: 0.0
     }
 
-    /** Headers DLNA de respuesta. Centralizados para ajustarlos con lo que capture tools/spy_renderer.py. */
+    /** Headers DLNA de respuesta. Centralizados para ajustarlos con lo que capture tools/virtual_tv.py. */
     object DlnaHeaders {
         const val TS_MIME = "video/mpeg"
         /** Stream continuo sin largo: sin byte-seek (OP=00), como Web Video Cast. */
@@ -88,12 +102,29 @@ object MediaStreamServer {
     private const val MAX_HEADERS = 100
     private const val MAX_SUBTITLE_SEGMENTS = 600
     private const val SUBTITLE_DOWNLOADS = 6
+    private const val SUBTITLES_TOTAL_TIMEOUT_MS = 10_000L
+    private const val SUBTITLE_SEGMENT_TIMEOUT_MS = 5_000L
     private const val ACCEPT_RETRY_MS = 200L
     private const val WEBSOCKET_DIRECT_WAIT_MS = 6_000L
     private const val WEBSOCKET_RELAY_WAIT_MS = 10_000L
+    private const val SCREEN_MIRROR_WAIT_MS = 6_000L
+    private const val SCREEN_MIRROR_SOURCE = "castly://screen-mirror"
+    private const val MAX_POST_BODY_BYTES = 16 * 1024
+    private const val WEB_POLL_TIMEOUT_MS = 15_000L
+    private val WEB_ASSETS = mapOf(
+        "style.css" to ("text/css; charset=utf-8" to "no-cache"),
+        "receiver.js" to ("application/javascript; charset=utf-8" to "no-cache"),
+        "mpegts.js" to ("application/javascript; charset=utf-8" to "public, max-age=3600")
+    )
 
+    /** Proveedor de archivos estáticos de `assets/web_receiver/` (lo conecta CastManager en Android o los tests). */
+    @Volatile var assetProvider: ((String) -> ByteArray?)? = null
+
+    private val stateLock = Any()
+    private val streamTrackLock = Any()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val activeStreams = ConcurrentHashMap<Socket, AtomicBoolean>()
+    @Volatile private var cancelWarmUp: (() -> Unit)? = null
     /** Conexiones que cortó la app (Stop, salto u otro video), para no culpar al TV en el informe. */
     private val closedByApp = ConcurrentHashMap.newKeySet<Socket>()
     /** Del último video preparado: ahí van los pedidos del TV a un video que ya no existe. */
@@ -112,8 +143,8 @@ object MediaStreamServer {
     internal fun isAllowed(remote: String?, isOwnAddress: Boolean = false): Boolean {
         val ip = remote.orEmpty().removePrefix("/").removePrefix("::ffff:")
         if (isOwnAddress || ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1") return true
-        val allowed = allowedClient ?: return false
-        return ip == allowed
+        val allowed = allowedClient?.removePrefix("/")?.removePrefix("::ffff:") ?: return false
+        return ip.equals(allowed, ignoreCase = true)
     }
 
     /** Un pedido que viene de una IP del propio equipo (el celular pidiéndose el video a sí mismo, o los tests). */
@@ -135,45 +166,65 @@ object MediaStreamServer {
 
     lateinit var upstream: UpstreamClient
         private set
-    private lateinit var hlsStreamer: HlsStreamer
+    @Volatile private var hlsStreamer: HlsStreamer = HlsStreamer(UpstreamClient())
 
-    @Synchronized
-    fun start(client: UpstreamClient): Int {
-        serverSocket?.let { return it.localPort }
+    fun start(client: UpstreamClient): Int = synchronized(stateLock) {
+        serverSocket?.takeIf { !it.isClosed }?.let { return@synchronized it.localPort }
         upstream = client
         hlsStreamer = HlsStreamer(client)
         val socket = ServerSocket().apply { reuseAddress = true }
         try {
-            socket.bind(InetSocketAddress(PREFERRED_PORT))
-        } catch (e: IOException) {
-            Log.w(TAG, "Puerto $PREFERRED_PORT ocupado, usando uno libre")
-            socket.bind(InetSocketAddress(0))
+            try {
+                socket.bind(InetSocketAddress(PREFERRED_PORT))
+            } catch (e: IOException) {
+                Log.w(TAG, "Puerto $PREFERRED_PORT ocupado, usando uno libre")
+                socket.bind(InetSocketAddress(0))
+            }
+            executor.execute { acceptLoop(socket) }
+            serverSocket = socket
+            Log.i(TAG, "Servidor de streaming en puerto ${socket.localPort}")
+            socket.localPort
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            serverSocket = null
+            throw e
         }
-        serverSocket = socket
-        executor.execute { acceptLoop(socket) }
-        Log.i(TAG, "Servidor de streaming en puerto ${socket.localPort}")
-        return socket.localPort
     }
 
-    @Synchronized
     fun stop() {
-        closeActiveStreams()
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        sessions.clear()
+        synchronized(stateLock) {
+            stopWarmUpLocked()
+            closeActiveStreamsLocked()
+            synchronized(streamTrackLock) { closedByApp.retainAll(activeStreams.keys) }
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            sessions.clear()
+        }
+        WebReceiverHub.onServerStopped()
     }
+
+    fun port(): Int? = serverSocket?.takeIf { !it.isClosed }?.localPort
+
+    fun sessionForUrl(url: String): Session? = sessionIdOf(url)?.let { sessions[it] }
 
     /** Resuelve el HLS (variante, tipo de segmento) antes de avisar al TV. Bloqueante: llamar desde IO. */
     fun prepareHls(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
         val prepared = hlsStreamer.prepare(sourceUrl, headers, choice)
         val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
-        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats)).also { warmUp(it) }
+        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats), withWarmUp = true)
+    }
+
+    /** Resuelve un manifiesto MPEG-DASH (.mpd) sin DRM antes de avisar al TV. Bloqueante: llamar desde IO. */
+    fun prepareDash(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
+        val prepared = hlsStreamer.prepareDash(sourceUrl, headers, choice)
+        val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
+        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats), withWarmUp = true)
     }
 
     /** Video y audio separados (YouTube en alta calidad): se mezclan en un TS, como un HLS. */
     fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats = StreamStats()): Session {
         val prepared = hlsStreamer.prepareSplit(split, headers)
-        return register(Session(newId(), Kind.HLS_TS, split.video.url, headers, prepared, stats = stats)).also { warmUp(it) }
+        return register(Session(newId(), Kind.HLS_TS, split.video.url, headers, prepared, stats = stats), withWarmUp = true)
     }
 
     /** La misma sesión con subtítulos (se sirven en /<id>/sub.srt). */
@@ -183,20 +234,69 @@ object MediaStreamServer {
     fun subtitlesUrlFor(session: Session): String? =
         session.subtitles?.let { urlFor(session).substringBeforeLast('/') + "/sub.srt" }
 
+    fun subtitlesVttUrlFor(session: Session): String? =
+        session.subtitles?.let { "/${session.id}/sub.vtt" }
+
+    fun hlsPlaylistUrlFor(session: Session): String? =
+        session.hls?.let { "/${session.id}/playlist.m3u8" }
+
     /**
      * Baja y convierte subtítulos: un .vtt/.srt suelto o un playlist HLS de pedazos WebVTT (solo
-     * VOD). null si no hay cues. Bloqueante: llamar desde IO.
+     * VOD). null si no hay cues o se cancela antes. Bloqueante: llamar desde IO.
      */
-    fun loadSubtitles(url: String, headers: Map<String, String>): List<Subtitles.Cue>? {
-        val first = upstream.fetchText(url, headers)
-        if (!first.body.trimStart().startsWith("#EXTM3U")) return Subtitles.parse(first.body).takeIf { it.isNotEmpty() }
-        val playlist = HlsPlaylist.parseMedia(first.body, first.finalUrl)
+    fun loadSubtitles(
+        url: String,
+        headers: Map<String, String>,
+        cancelled: () -> Boolean = { false }
+    ): List<Subtitles.Cue>? {
+        if (cancelled()) return null
+        val first = upstream.fetchRaw(url, headers, SUBTITLES_TOTAL_TIMEOUT_MS)
+        if (cancelled()) return null
+        val firstText = Subtitles.decodeBytes(first.bytes)
+        if (!firstText.trimStart().startsWith("#EXTM3U")) return Subtitles.parse(firstText).takeIf { it.isNotEmpty() }
+        val playlist = HlsPlaylist.parseMedia(firstText, first.finalUrl)
         if (playlist.isLive || playlist.segments.isEmpty() || playlist.segments.size > MAX_SUBTITLE_SEGMENTS) return null
+        val keyCache = ConcurrentHashMap<String, ByteArray>()
+        val deadline = System.currentTimeMillis() + SUBTITLES_TOTAL_TIMEOUT_MS
         val pool = Executors.newFixedThreadPool(SUBTITLE_DOWNLOADS)
         try {
-            val parts = playlist.segments.map { segment ->
-                pool.submit<List<Subtitles.Cue>> { Subtitles.parse(upstream.fetchText(segment.url, headers).body) }
-            }.map { it.get(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+            val futures = playlist.segments.map { segment ->
+                pool.submit<List<Subtitles.Cue>> {
+                    if (cancelled()) return@submit emptyList()
+                    val key = segment.key
+                    var rawBytes = if (segment.byteRange != null) {
+                        upstream.fetchBytes(segment.url, headers, segment.byteRange, SUBTITLE_SEGMENT_TIMEOUT_MS)
+                    } else {
+                        upstream.fetchRaw(segment.url, headers, SUBTITLE_SEGMENT_TIMEOUT_MS).bytes
+                    }
+                    if (key != null && key.method == "AES-128" && key.uri != null) {
+                        val keyBytes = keyCache.computeIfAbsent(key.uri) {
+                            val fetched = upstream.fetchBytes(it, headers, timeoutMs = SUBTITLE_SEGMENT_TIMEOUT_MS)
+                            if (fetched.size != 16) throw IOException("Clave AES-128 de subtítulos inválida (${fetched.size} bytes)")
+                            fetched
+                        }
+                        rawBytes = HlsStreamer.decryptAes128(rawBytes, keyBytes, key.iv ?: HlsPlaylist.sequenceIv(segment.sequence))
+                    } else if (key != null && key.method != "AES-128") {
+                        return@submit emptyList()
+                    }
+                    Subtitles.parse(Subtitles.decodeBytes(rawBytes))
+                }
+            }
+            val parts = ArrayList<List<Subtitles.Cue>>(futures.size)
+            for (future in futures) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (cancelled() || remaining <= 0) return null
+                try {
+                    parts += future.get(remaining, TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    return null
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                } catch (_: ExecutionException) {
+                    // Si falla un segmento aislado, conservamos el resto de los subtítulos
+                }
+            }
             return Subtitles.merge(parts).takeIf { it.isNotEmpty() }
         } finally {
             pool.shutdownNow()
@@ -216,6 +316,14 @@ object MediaStreamServer {
     fun prepareProgressive(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats()): Session =
         register(Session(newId(), Kind.PROGRESSIVE, sourceUrl, headers, stats = stats))
 
+    /** Registra un archivo local del teléfono servido por rango HTTP para enviarlo al TV. */
+    fun prepareLocalFile(sourceUrl: String, source: LocalMediaSource, stats: StreamStats = StreamStats()): Session =
+        register(Session(newId(), Kind.LOCAL_FILE, sourceUrl, emptyMap(), contentType = source.mimeType, stats = stats, localSource = source))
+
+    /** Registra una transmisión en vivo de la pantalla del teléfono servida en /<id>/screen.ts. */
+    fun prepareScreenMirror(hub: ScreenMirrorHub, stats: StreamStats = StreamStats()): Session =
+        register(Session(newId(), Kind.SCREEN_MIRROR, SCREEN_MIRROR_SOURCE, emptyMap(), stats = stats, screenMirrorHub = hub))
+
     /**
      * Para URLs que no dicen qué son (p.ej. el src de un <video> que pasa por un PHP): mira el
      * Content-Type y los primeros bytes. Bloqueante: llamar desde IO.
@@ -228,6 +336,14 @@ object MediaStreamServer {
                 resp.peekBody(64).string().trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("#EXTM3U")
         }
 
+    fun isDashManifest(sourceUrl: String, headers: Map<String, String>): Boolean =
+        upstream.execute(sourceUrl, headers, "bytes=0-1023", PROBE_TIMEOUT_MS).use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val contentType = resp.header("Content-Type").orEmpty().lowercase()
+            "dash+xml" in contentType ||
+                DashManifest.looksLikeDash(resp.peekBody(1024).string())
+        }
+
     /**
      * Seek en HLS VOD: el TS continuo no tiene largo, asi que el TV no puede saltar dentro de el.
      * Creamos un stream nuevo que arranca en el segmento que contiene [targetSec].
@@ -235,12 +351,22 @@ object MediaStreamServer {
     fun seekHls(session: Session, targetSec: Double): Session {
         val playlist = session.hls?.playlist ?: return session
         val start = HlsStreamer.segmentAt(playlist, targetSec.coerceAtLeast(0.0))?.startSec ?: 0.0
-        return register(session.copy(id = newId(), startOffsetSec = start, resumeIndex = HlsStreamer.ResumeIndex()))
-            .also { warmUp(it) }
+        return register(
+            session.copy(id = newId(), startOffsetSec = start, resumeIndex = HlsStreamer.ResumeIndex()),
+            withWarmUp = true
+        )
     }
 
-    private fun warmUp(session: Session) {
-        session.hls?.let { hlsStreamer.warmUp(it, session.headers, session.segmentCache, session.startOffsetSec, session.stats) }
+    private fun warmUpLocked(session: Session) {
+        stopWarmUpLocked()
+        cancelWarmUp = session.hls?.let {
+            hlsStreamer.warmUp(it, session.headers, session.segmentCache, session.startOffsetSec, session.stats)
+        }
+    }
+
+    private fun stopWarmUpLocked() {
+        cancelWarmUp?.invoke()
+        cancelWarmUp = null
     }
 
     fun urlFor(session: Session): String {
@@ -249,7 +375,9 @@ object MediaStreamServer {
             Kind.HLS_TS -> "stream.ts"
             Kind.HLS_FMP4 -> "stream.mp4"
             Kind.PROGRESSIVE -> "video.mp4"
+            Kind.LOCAL_FILE -> "video.${LocalMediaReader.fileExtensionForMime(session.contentType, session.localSource?.displayName)}"
             Kind.WEBSOCKET_TS -> "live.ts"
+            Kind.SCREEN_MIRROR -> "screen.ts"
         }
         // Sin "&": el Philips 43PFG5102 recién prendido acepta una URL con "&" y nunca la va a buscar
         // (queda cargando hasta desenchufarlo). El id cambia en cada video y en cada salto, así que
@@ -257,22 +385,39 @@ object MediaStreamServer {
         return "http://${localIpAddress() ?: "127.0.0.1"}:$port/${session.id}/$file"
     }
 
-    /** El id de "/<id>/stream.ts"; null si el camino no tiene esa forma. */
+    /** El id de "/<id>/stream.ts" o de "http://ip:puerto/<id>/stream.ts"; null si no tiene esa forma. */
     internal fun sessionIdOf(path: String): String? =
-        path.trim('/').split('/').takeIf { it.size == 2 && it[0].isNotEmpty() }?.get(0)
+        normalizeTargetPath(path).trim('/').split('/').takeIf { it.size == 2 && it[0].isNotEmpty() }?.get(0)
+
+    private fun normalizeTargetPath(target: String): String {
+        val raw = target.substringBefore('?')
+        return if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            val after = raw.substringAfter("://")
+            val slash = after.indexOf('/')
+            if (slash < 0) "/" else after.substring(slash)
+        } else {
+            raw
+        }
+    }
 
     /**
      * Corta los streams en curso (al hacer Stop, un seek o castear otro video). Además de avisar,
      * cierra los sockets: un hilo bloqueado escribiendo a un TV en pausa no vería el aviso nunca.
      */
-    fun cancelActiveStreams() {
-        closeActiveStreams()
+    fun cancelActiveStreams() = synchronized(stateLock) {
+        closeActiveStreamsLocked()
     }
 
-    private fun closeActiveStreams() {
-        closedByApp += activeStreams.keys
-        activeStreams.values.forEach { it.set(true) }
-        activeStreams.keys.forEach { runCatching { it.close() } }
+    private fun closeActiveStreamsLocked() {
+        stopWarmUpLocked()
+        synchronized(streamTrackLock) {
+            val snapshot = activeStreams.keys.toList()
+            closedByApp += snapshot
+            snapshot.forEach { socket ->
+                activeStreams[socket]?.set(true)
+                runCatching { socket.close() }
+            }
+        }
     }
 
     /** El TV aceptó el video con otro tipo (ej. video/mp2t): el servidor tiene que contestar con ese. */
@@ -280,11 +425,18 @@ object MediaStreamServer {
         sessions.computeIfPresent(session.id) { _, current -> current.copy(contentType = mimeType) }
     }
 
-    private fun register(session: Session): Session {
+    private fun register(session: Session, withWarmUp: Boolean = false): Session = synchronized(stateLock) {
+        stopWarmUpLocked()
         sessions.clear() // un video a la vez
+        val activeServer = serverSocket
+        if (activeServer == null || activeServer.isClosed) {
+            Log.d(TAG, "Servidor detenido: no se registra sesión ${session.id}")
+            return@synchronized session
+        }
         sessions[session.id] = session
         currentStats = session.stats
-        return session
+        if (withWarmUp) warmUpLocked(session)
+        session
     }
 
     /** 128 bits: con 8 caracteres se podía adivinar el id de un video en curso. */
@@ -320,32 +472,39 @@ object MediaStreamServer {
     }
 
     /** Reabre el puerto del servidor (el mismo, para que la URL que tiene el TV siga sirviendo). */
-    @Synchronized
-    private fun reopen(broken: ServerSocket) {
-        if (serverSocket !== broken) return
+    private fun reopen(broken: ServerSocket) = synchronized(stateLock) {
+        if (serverSocket !== broken) return@synchronized
         val port = broken.localPort
         runCatching { broken.close() }
         val socket = ServerSocket().apply { reuseAddress = true }
         try {
-            socket.bind(InetSocketAddress(port))
-        } catch (e: IOException) {
-            Log.e(TAG, "No se pudo reabrir el puerto $port: ${e.message}")
-            socket.bind(InetSocketAddress(0))
+            try {
+                socket.bind(InetSocketAddress(port))
+            } catch (e: IOException) {
+                Log.e(TAG, "No se pudo reabrir el puerto $port: ${e.message}")
+                socket.bind(InetSocketAddress(0))
+            }
+            executor.execute { acceptLoop(socket) }
+            serverSocket = socket
+            Log.w(TAG, "Servidor reabierto en el puerto ${socket.localPort}")
+        } catch (e: Exception) {
+            Log.e(TAG, "No se pudo relanzar el servidor al reabrir: ${e.message}")
+            runCatching { socket.close() }
+            serverSocket = null
         }
-        serverSocket = socket
-        executor.execute { acceptLoop(socket) }
-        Log.w(TAG, "Servidor reabierto en el puerto ${socket.localPort}")
     }
 
     private fun handle(socket: Socket) {
         val cancelled = AtomicBoolean(false)
-        activeStreams[socket] = cancelled
         var connection: StreamStats.Connection? = null
+        var isWebRoute = false
         var end = "terminó"
         try {
             socket.use { s ->
-                if (!isAllowed(s.inetAddress?.hostAddress, isOwnAddress(s.inetAddress))) {
-                    Log.w(TAG, "Pedido rechazado de ${s.inetAddress?.hostAddress}: no es el TV elegido ($allowedClient)")
+                val own = isOwnAddress(s.inetAddress)
+                val remoteIp = s.inetAddress?.hostAddress
+                if (!isAllowed(remoteIp, own) && !WebReceiverHub.isActive()) {
+                    Log.w(TAG, "Pedido rechazado de $remoteIp: no es el TV elegido ($allowedClient)")
                     end = "rechazado: no es el TV elegido"
                     return
                 }
@@ -354,9 +513,38 @@ object MediaStreamServer {
                 val input = BufferedInputStream(s.getInputStream())
                 val request = readRequest(input) ?: return
                 s.soTimeout = 0
+                val out = s.getOutputStream()
+                if (request.bodyTooLarge) {
+                    writeWebJson(out, 413, "Payload Too Large", WebReceiverJson.objectOf("error" to "payload_too_large"))
+                    end = "413 payload demasiado grande"
+                    return
+                }
+                if (isWebReceiverRoute(request.path)) {
+                    isWebRoute = true
+                    end = handleWebReceiver(request, remoteIp, out, s)
+                    return
+                }
+                if (!isAllowed(remoteIp, own)) {
+                    Log.w(TAG, "Pedido rechazado de $remoteIp: no es el TV elegido ($allowedClient)")
+                    writeHead(out, 403, "Forbidden", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    end = "rechazado: no es el TV elegido"
+                    return
+                }
+                if (request.method == "OPTIONS") {
+                    val corsHeaders = linkedMapOf<String, String>()
+                    addCorsHeaders(corsHeaders)
+                    corsHeaders["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
+                    corsHeaders["Access-Control-Allow-Headers"] = "Range, Origin, Accept, Content-Type"
+                    corsHeaders["Access-Control-Max-Age"] = "600"
+                    corsHeaders["Content-Length"] = "0"
+                    corsHeaders["Connection"] = "close"
+                    writeHead(out, 204, "No Content", corsHeaders)
+                    end = "204 preflight CORS"
+                    return
+                }
+                synchronized(streamTrackLock) { activeStreams[socket] = cancelled }
                 Log.i(TAG, "TV ${s.inetAddress.hostAddress} -> ${request.method} ${request.path} Range=${request.headers["range"]}")
                 Log.d(TAG, "Headers TV: ${request.headers}")
-                val out = s.getOutputStream()
                 val session = sessionIdOf(request.path)?.let { sessions[it] }
                 connection = (session?.stats ?: currentStats)?.connect(request.method, request.headers["range"], request.headers["user-agent"])
                 if (session == null) {
@@ -364,10 +552,16 @@ object MediaStreamServer {
                     writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
                     return
                 }
+                val fileName = request.path.trim('/').substringAfter('/', "")
+                val nativeRoute = if (session.hls != null) HlsNativeProxy.parseRoute(fileName) else null
                 end = when {
-                    request.path.endsWith("/sub.srt") -> serveSubtitles(session, request, out)
+                    request.path.endsWith("/sub.vtt") -> serveSubtitles(session, request, out, vtt = true)
+                    request.path.endsWith("/sub.srt") -> serveSubtitles(session, request, out, vtt = false)
+                    nativeRoute != null -> serveNativeHlsRoute(session, nativeRoute, request, out, cancelled, connection)
                     session.kind == Kind.PROGRESSIVE -> serveProgressive(session, request, out, connection)
-                    session.kind == Kind.WEBSOCKET_TS -> serveWebSocket(session, request, out, connection)
+                    session.kind == Kind.LOCAL_FILE -> serveLocalFile(session, request, out, connection)
+                    session.kind == Kind.WEBSOCKET_TS -> serveWebSocket(session, request, out, cancelled, connection)
+                    session.kind == Kind.SCREEN_MIRROR -> serveScreenMirror(session, request, out, cancelled, connection)
                     else -> serveHls(session, request, out, cancelled, connection)
                 }
             }
@@ -376,18 +570,279 @@ object MediaStreamServer {
             end = "la página cortó (${e.message})"
         } catch (e: IOException) {
             Log.d(TAG, "Conexion cerrada: ${e.message}")
-            end = if (isPhoneNetworkDrop(e) && socket !in closedByApp) "$PHONE_NETWORK_DROP (${e.message})" else "el TV cortó (${e.message})"
+            val notClosedByApp = synchronized(streamTrackLock) { socket !in closedByApp }
+            end = if (!isWebRoute && isPhoneNetworkDrop(e) && notClosedByApp) "$PHONE_NETWORK_DROP (${e.message})" else "el TV cortó (${e.message})"
         } catch (e: Exception) {
             Log.e(TAG, "Error sirviendo al TV", e)
             end = "error (${e.message})"
         } finally {
-            activeStreams.remove(socket)
-            if (closedByApp.remove(socket)) end = "la cortó Castly (stop, salto u otro video)"
+            val appClosed = synchronized(streamTrackLock) {
+                activeStreams.remove(socket)
+                closedByApp.remove(socket)
+            }
+            if (appClosed) end = "la cortó Castly (stop, salto u otro video)"
             connection?.finish(end)
-            if (end.startsWith(PHONE_NETWORK_DROP)) {
+            if (!isWebRoute && end.startsWith(PHONE_NETWORK_DROP)) {
                 Log.w(TAG, "Se cortó la red del celular: $end")
                 onPhoneNetworkDrop?.invoke()
             }
+        }
+    }
+
+    private fun isWebReceiverRoute(path: String): Boolean =
+        path == "/" || path == "/tv" || path.startsWith("/tv/")
+
+    private fun isPairingTokenPath(path: String): Boolean {
+        if (!path.startsWith("/tv/")) return false
+        val rest = path.removePrefix("/tv/")
+        return rest.isNotEmpty() && '/' !in rest && rest != "assets"
+    }
+
+    private fun handleWebReceiver(
+        request: HttpRequest,
+        remoteIp: String?,
+        out: OutputStream,
+        socket: Socket
+    ): String {
+        val path = request.path
+        return when {
+            path == "/tv/pair" -> handleWebPair(request, remoteIp, out)
+            path == "/tv/poll" -> handleWebPoll(request, remoteIp, out, socket)
+            path == "/tv/state" -> handleWebState(request, remoteIp, out)
+            path == "/tv/disconnect" -> handleWebDisconnect(request, remoteIp, out)
+            path.startsWith("/tv/assets/") ->
+                handleWebAsset(path.removePrefix("/tv/assets/"), request.method, remoteIp, out)
+            path == "/" || path == "/tv" || isPairingTokenPath(path) ->
+                handleWebIndex(request.method, remoteIp, out)
+            else -> {
+                writeWebJson(out, 404, "Not Found", WebReceiverJson.objectOf("error" to "not_found"))
+                "404 ruta web"
+            }
+        }
+    }
+
+    private fun handleWebIndex(method: String, remoteIp: String?, out: OutputStream): String {
+        if (method != "GET" && method != "HEAD") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo web"
+        }
+        if (!WebReceiverHub.canServePairingAsset(remoteIp)) {
+            writeWebJson(out, 403, "Forbidden", WebReceiverJson.objectOf("error" to "forbidden"))
+            return "403 receptor cerrado"
+        }
+        val bytes = assetProvider?.invoke("index.html") ?: run {
+            writeWebJson(out, 503, "Service Unavailable", WebReceiverJson.objectOf("error" to "assets_unavailable"))
+            return "503 sin index.html"
+        }
+        writeWebResponse(out, 200, "OK", "text/html; charset=utf-8", bytes, "no-store", sendBody = method != "HEAD")
+        return "web index.html"
+    }
+
+    private fun handleWebAsset(
+        name: String,
+        method: String,
+        remoteIp: String?,
+        out: OutputStream
+    ): String {
+        if (method != "GET" && method != "HEAD") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo asset"
+        }
+        if (!WebReceiverHub.canServePairingAsset(remoteIp)) {
+            writeWebJson(out, 403, "Forbidden", WebReceiverJson.objectOf("error" to "forbidden"))
+            return "403 asset cerrado"
+        }
+        val spec = WEB_ASSETS[name] ?: run {
+            writeWebJson(out, 404, "Not Found", WebReceiverJson.objectOf("error" to "not_found"))
+            return "404 asset desconocido"
+        }
+        val bytes = assetProvider?.invoke(name) ?: run {
+            writeWebJson(out, 404, "Not Found", WebReceiverJson.objectOf("error" to "not_found"))
+            return "404 asset faltante"
+        }
+        writeWebResponse(out, 200, "OK", spec.first, bytes, spec.second, sendBody = method != "HEAD")
+        return "web asset $name"
+    }
+
+    private fun handleWebPair(
+        request: HttpRequest,
+        remoteIp: String?,
+        out: OutputStream
+    ): String {
+        if (request.method != "POST") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo pair"
+        }
+        if (!WebReceiverHub.isPairingOpen()) {
+            writeWebJson(
+                out, 403, "Forbidden",
+                WebReceiverJson.objectOf("ok" to false, "error" to "closed", "message" to "La vinculación está cerrada en Castly.")
+            )
+            return "403 pairing cerrado"
+        }
+        val payload = WebReceiverJson.parseObject(String(request.body, Charsets.UTF_8))
+        val token = payload.str("token")?.takeIf { it.isNotBlank() }
+        val pin = payload.str("pin")?.takeIf { it.isNotBlank() }
+        val ua = request.headers["user-agent"]
+        val result = when {
+            token != null -> WebReceiverHub.pairWithToken(token, remoteIp, ua)
+            pin != null -> WebReceiverHub.pairWithPin(pin, remoteIp, ua)
+            else -> {
+                writeWebJson(
+                    out, 400, "Bad Request",
+                    WebReceiverJson.objectOf("ok" to false, "error" to "missing_credentials", "message" to "Falta el código.")
+                )
+                return "400 pair vacio"
+            }
+        }
+        return when (result) {
+            is WebReceiverEngine.PairResult.Ok -> {
+                writeWebJson(
+                    out, 200, "OK",
+                    WebReceiverJson.objectOf(
+                        "ok" to true,
+                        "token" to result.clientToken,
+                        "deviceName" to result.deviceName
+                    )
+                )
+                "web vinculado (${result.deviceName})"
+            }
+            is WebReceiverEngine.PairResult.Invalid -> {
+                val msg = if (result.rotated) {
+                    "Demasiados intentos. Se generó un código nuevo en Castly."
+                } else {
+                    "Código incorrecto. Quedan ${result.remainingAttempts} intentos."
+                }
+                writeWebJson(
+                    out, 401, "Unauthorized",
+                    WebReceiverJson.objectOf(
+                        "ok" to false,
+                        "error" to "invalid",
+                        "remainingAttempts" to result.remainingAttempts,
+                        "rotated" to result.rotated,
+                        "message" to msg
+                    )
+                )
+                "401 codigo invalido"
+            }
+            WebReceiverEngine.PairResult.Closed -> {
+                writeWebJson(
+                    out, 403, "Forbidden",
+                    WebReceiverJson.objectOf("ok" to false, "error" to "closed", "message" to "La vinculación venció en Castly.")
+                )
+                "403 pairing cerrado"
+            }
+            WebReceiverEngine.PairResult.Cooldown -> {
+                writeWebJson(
+                    out, 429, "Too Many Requests",
+                    WebReceiverJson.objectOf("ok" to false, "error" to "cooldown", "message" to "Esperá unos segundos antes de reintentar.")
+                )
+                "429 pair cooldown"
+            }
+        }
+    }
+
+    private fun handleWebPoll(request: HttpRequest, remoteIp: String?, out: OutputStream, socket: Socket): String {
+        if (request.method != "GET") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo poll"
+        }
+        val token = extractWebToken(request)
+        val since = request.query["since"]?.toLongOrNull() ?: 0L
+        socket.soTimeout = 0
+        return when (val res = WebReceiverHub.awaitCommands(since, WEB_POLL_TIMEOUT_MS, remoteIp, token)) {
+            WebReceiverEngine.PollResult.Unauthorized -> {
+                writeWebJson(out, 401, "Unauthorized", WebReceiverJson.objectOf("error" to "unauthorized"))
+                "401 poll no autorizado"
+            }
+            is WebReceiverEngine.PollResult.Ok -> {
+                val body = WebReceiverJson.objectOf(
+                    "seq" to res.seq,
+                    "commands" to WebReceiverJson.arrayOfRaw(res.commandsJson)
+                )
+                writeWebJson(out, 200, "OK", body)
+                "web poll (${res.commandsJson.size} cmds)"
+            }
+        }
+    }
+
+    private fun handleWebState(request: HttpRequest, remoteIp: String?, out: OutputStream): String {
+        if (request.method != "POST") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo state"
+        }
+        val token = extractWebToken(request)
+        val payload = WebReceiverJson.parseObject(String(request.body, Charsets.UTF_8))
+        val telemetry = WebReceiverTelemetry(
+            state = payload.str("state")?.trim()?.takeIf { it.isNotEmpty() } ?: "STOPPED",
+            status = payload.str("status")?.trim()?.takeIf { it.isNotEmpty() } ?: "OK",
+            positionMs = payload.long("positionMs"),
+            durationMs = payload.long("durationMs"),
+            volume = payload.int("volume")?.coerceIn(0, 100),
+            muted = payload.bool("muted"),
+            trackUri = payload.str("trackUri"),
+            error = payload.str("error"),
+            mseSupported = payload.bool("mse"),
+            nativeHlsSupported = payload.bool("nativeHls")
+        )
+        return if (WebReceiverHub.updateTelemetry(remoteIp, token, telemetry)) {
+            writeWebJson(out, 200, "OK", WebReceiverJson.objectOf("ok" to true))
+            "web state ${telemetry.state}"
+        } else {
+            writeWebJson(out, 401, "Unauthorized", WebReceiverJson.objectOf("error" to "unauthorized"))
+            "401 state no autorizado"
+        }
+    }
+
+    private fun handleWebDisconnect(request: HttpRequest, remoteIp: String?, out: OutputStream): String {
+        if (request.method != "POST") {
+            writeWebJson(out, 405, "Method Not Allowed", WebReceiverJson.objectOf("error" to "method_not_allowed"))
+            return "405 metodo disconnect"
+        }
+        val token = extractWebToken(request)
+        return if (WebReceiverHub.onClientBeaconDisconnect(remoteIp, token)) {
+            writeWebJson(out, 200, "OK", WebReceiverJson.objectOf("ok" to true))
+            "web desconectado"
+        } else {
+            writeWebJson(out, 401, "Unauthorized", WebReceiverJson.objectOf("error" to "unauthorized"))
+            "401 disconnect no autorizado"
+        }
+    }
+
+    private fun extractWebToken(request: HttpRequest): String? =
+        request.headers["x-castly-token"] ?: request.query["token"]
+
+    private fun writeWebJson(out: OutputStream, code: Int, reason: String, json: String) {
+        writeWebResponse(out, code, reason, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8), "no-store")
+    }
+
+    private fun addCorsHeaders(headers: MutableMap<String, String>) {
+        headers["Access-Control-Allow-Origin"] = "*"
+        headers["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges"
+    }
+
+    private fun writeWebResponse(
+        out: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        bodyBytes: ByteArray,
+        cacheControl: String,
+        sendBody: Boolean = true,
+        cors: Boolean = false
+    ) {
+        val headers = linkedMapOf(
+            "Content-Type" to contentType,
+            "Content-Length" to bodyBytes.size.toString(),
+            "Connection" to "close",
+            "Cache-Control" to cacheControl,
+            "X-Content-Type-Options" to "nosniff"
+        )
+        if (cors) addCorsHeaders(headers)
+        writeHead(out, code, reason, headers)
+        if (sendBody && bodyBytes.isNotEmpty()) {
+            out.write(bodyBytes)
+            out.flush()
         }
     }
 
@@ -397,6 +852,157 @@ object MediaStreamServer {
     /** Falló la descarga desde la página (no la conexión con el TV). */
     private class SourceFailed(message: String) : IOException(message)
 
+    /** Formato legible y libre de overflow de `Content-Range` abierto desde [fromByte]. */
+    internal fun safeContentRange(fromByte: Long): String {
+        val endByte = if (fromByte > Long.MAX_VALUE - OPEN_ENDED_LENGTH) Long.MAX_VALUE else fromByte + OPEN_ENDED_LENGTH - 1
+        return "bytes $fromByte-$endByte/*"
+    }
+
+    /** Proxy HLS nativo (`.m3u8` + segmentos desencriptados) para navegadores sin MSE como Safari/iOS. */
+    private fun serveNativeHlsRoute(
+        session: Session,
+        route: HlsNativeProxy.Route,
+        request: HttpRequest,
+        out: OutputStream,
+        cancelled: AtomicBoolean,
+        connection: StreamStats.Connection?
+    ): String {
+        val prepared = session.hls ?: run {
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+            return "sin video"
+        }
+        return when (route) {
+            HlsNativeProxy.Route.Master -> {
+                val body = HlsNativeProxy.renderMaster(prepared).toByteArray(Charsets.UTF_8)
+                writeWebResponse(
+                    out, 200, "OK", "application/vnd.apple.mpegurl; charset=utf-8", body, "no-store",
+                    sendBody = request.method != "HEAD",
+                    cors = true
+                )
+                "hls master.m3u8"
+            }
+            HlsNativeProxy.Route.VideoPlaylist, HlsNativeProxy.Route.AudioPlaylist -> {
+                val isAudio = route == HlsNativeProxy.Route.AudioPlaylist
+                val base = (if (isAudio) prepared.audio?.playlist else prepared.playlist) ?: run {
+                    writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return "404 sin pista HLS"
+                }
+                val active = if (base.isLive) {
+                    hlsStreamer.reloadPlaylistForProxy(prepared, session.headers, isAudio) ?: base
+                } else {
+                    base
+                }
+                val body = HlsNativeProxy.renderMedia(active, session.startOffsetSec, isAudio, session.nativeHls)
+                    .toByteArray(Charsets.UTF_8)
+                writeWebResponse(
+                    out, 200, "OK", "application/vnd.apple.mpegurl; charset=utf-8", body, "no-store",
+                    sendBody = request.method != "HEAD",
+                    cors = true
+                )
+                if (isAudio) "hls audio.m3u8" else "hls video.m3u8"
+            }
+            is HlsNativeProxy.Route.InitSegment -> {
+                val map = session.nativeHls.initMaps[route.key] ?: run {
+                    writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return "404 init no encontrado"
+                }
+                val cached = when {
+                    map.url == prepared.playlist.initSegmentUrl && map.byteRange == prepared.playlist.initByteRange ->
+                        prepared.videoInit
+                    prepared.audio != null && map.url == prepared.audio.playlist.initSegmentUrl &&
+                        map.byteRange == prepared.audio.playlist.initByteRange ->
+                        prepared.audio.init
+                    else -> null
+                }
+                val bytes = cached ?: try {
+                    hlsStreamer.fetchInitForProxy(map, session.headers, session.segmentCache)
+                } catch (e: IOException) {
+                    writeHead(out, 502, "Bad Gateway", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return "502 error init HLS (${e.message})"
+                }
+                writeByteArrayResponse(request, out, "video/mp4", "public, max-age=3600", bytes, connection)
+            }
+            is HlsNativeProxy.Route.VideoSegment, is HlsNativeProxy.Route.AudioSegment -> {
+                val isAudio = route is HlsNativeProxy.Route.AudioSegment
+                val seq = if (route is HlsNativeProxy.Route.AudioSegment) route.sequence else (route as HlsNativeProxy.Route.VideoSegment).sequence
+                val ext = if (route is HlsNativeProxy.Route.AudioSegment) route.ext else (route as HlsNativeProxy.Route.VideoSegment).ext
+                val owner = (if (isAudio) prepared.audio?.playlist else prepared.playlist) ?: run {
+                    writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return "404 pista no encontrada"
+                }
+                val seg = (if (isAudio) session.nativeHls.audioSegments[seq] else session.nativeHls.videoSegments[seq])
+                    ?: owner.segments.firstOrNull { it.sequence == seq }
+                    ?: run {
+                        writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+                        return "404 segmento $seq"
+                    }
+                val bytes = hlsStreamer.fetchSegmentForProxy(
+                    seg, owner, session.headers, session.nativeHls.keyCache, session.segmentCache, cancelled, session.stats
+                )
+                if (bytes == null || cancelled.get()) {
+                    writeHead(out, 502, "Bad Gateway", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return "502 segmento $seq no disponible"
+                }
+                writeByteArrayResponse(
+                    request, out, HlsNativeProxy.mimeForSegmentExtension(ext, isAudio), "public, max-age=300", bytes, connection
+                )
+            }
+        }
+    }
+
+    private fun writeByteArrayResponse(
+        request: HttpRequest,
+        out: OutputStream,
+        contentType: String,
+        cacheControl: String,
+        bytes: ByteArray,
+        connection: StreamStats.Connection?
+    ): String {
+        val total = bytes.size.toLong()
+        val headers = linkedMapOf(
+            "Content-Type" to contentType,
+            "Accept-Ranges" to "bytes",
+            "Connection" to "close",
+            "Cache-Control" to cacheControl
+        )
+        addCorsHeaders(headers)
+        if (request.method == "HEAD") {
+            headers["Content-Length"] = total.toString()
+            writeHead(out, 200, "OK", headers)
+            return "respondido"
+        }
+        if (total == 0L) {
+            headers["Content-Length"] = "0"
+            writeHead(out, 200, "OK", headers)
+            return "segmento HLS vacío"
+        }
+        val span = when (val r = parseHttpByteRange(request.headers["range"], total)) {
+            ByteRangeResult.None -> LocalSpan(0L, total - 1L, 200, "OK")
+            is ByteRangeResult.Valid -> {
+                headers["Content-Range"] = "bytes ${r.start}-${r.endInclusive}/$total"
+                LocalSpan(r.start, r.endInclusive, 206, "Partial Content")
+            }
+            ByteRangeResult.Unsatisfiable -> {
+                writeHead(out, 416, "Range Not Satisfiable", mapOf(
+                    "Content-Range" to "bytes */$total",
+                    "Content-Length" to "0",
+                    "Connection" to "close"
+                ))
+                return "416, rango fuera de límite"
+            }
+        }
+        val length = (span.endInclusive - span.start + 1L).toInt().coerceAtLeast(0)
+        headers["Content-Length"] = length.toString()
+        writeHead(out, span.status, span.reason, headers)
+        if (length > 0) {
+            val writeStart = System.nanoTime()
+            out.write(bytes, span.start.toInt(), length)
+            out.flush()
+            connection?.sent(length, System.nanoTime() - writeStart)
+        }
+        return if (span.status == 206) "rango HLS ${span.start}-${span.endInclusive}" else "segmento HLS ($length B)"
+    }
+
     /** @return cómo terminó, para el informe. */
     private fun serveHls(
         session: Session,
@@ -405,6 +1011,10 @@ object MediaStreamServer {
         cancelled: AtomicBoolean,
         connection: StreamStats.Connection?
     ): String {
+        val prepared = session.hls ?: run {
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
+            return "sin video"
+        }
         val isTs = session.kind == Kind.HLS_TS
         // Largo desconocido: sin Content-Length ni chunked; el fin del stream es el cierre del socket.
         val headers = linkedMapOf(
@@ -416,24 +1026,76 @@ object MediaStreamServer {
         )
         addCaptionHeader(session, headers)
         // Un TV que se cortó (Kodi, tras ~20 s sin datos) se reconecta con "Range: bytes=N-". Si se le
-        // contesta 200 desde el principio, lo toma como error y abandona: se retoma desde ese byte.
-        val fromByte = if (isTs && request.method == "GET") rangeStart(request.headers["range"]) else 0L
-        if (fromByte > 0) {
-            headers["Content-Range"] = "bytes $fromByte-${fromByte + OPEN_ENDED_LENGTH - 1}/*"
+        // contesta 200 desde el principio, lo toma como error y abandona: solo respondemos 206 si el índice lo ubica.
+        val requestedFromByte = if (isTs && request.method == "GET") rangeStart(request.headers["range"]) else 0L
+        val resumeValid = requestedFromByte > 0L &&
+            (prepared.playlist.isLive || session.resumeIndex.locate(requestedFromByte) != null)
+        val effectiveFromByte = if (resumeValid) requestedFromByte else 0L
+        if (effectiveFromByte > 0L) {
+            headers["Content-Range"] = safeContentRange(effectiveFromByte)
             writeHead(out, 206, "Partial Content", headers)
         } else {
             writeHead(out, 200, "OK", headers)
         }
         if (request.method == "HEAD") return "respondido"
         hlsStreamer.streamTo(
-            session.hls ?: return "sin video", session.headers, out, cancelled, session.startOffsetSec, session.resumeIndex, fromByte,
+            prepared, session.headers, out, cancelled, session.startOffsetSec, session.resumeIndex, effectiveFromByte,
             session.segmentCache, connection
         )
         return "se mandó todo lo que había"
     }
 
     /** @return cómo terminó, para el informe. */
-    private fun serveWebSocket(session: Session, request: HttpRequest, out: OutputStream, connection: StreamStats.Connection?): String {
+    private fun serveScreenMirror(
+        session: Session,
+        request: HttpRequest,
+        out: OutputStream,
+        cancelled: AtomicBoolean,
+        connection: StreamStats.Connection?
+    ): String {
+        val hub = session.screenMirrorHub ?: run {
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
+            return "sin captura de pantalla"
+        }
+        val headers = linkedMapOf(
+            "Content-Type" to (session.contentType ?: DlnaHeaders.TS_MIME),
+            "Connection" to "close",
+            "transferMode.dlna.org" to "Streaming",
+            "contentFeatures.dlna.org" to DlnaHeaders.STREAM_FEATURES,
+            "Cache-Control" to "no-cache"
+        )
+        val fromByte = if (request.method == "GET") rangeStart(request.headers["range"]) else 0L
+        if (request.method == "HEAD") {
+            writeHead(out, 200, "OK", headers)
+            return "respondido"
+        }
+        if (cancelled.get()) return "la cortó Castly (stop, salto u otro video)"
+        hub.openStream(cancelled).use { source ->
+            if (!source.awaitData(SCREEN_MIRROR_WAIT_MS, cancelled)) {
+                if (cancelled.get()) return "la cortó Castly (stop, salto u otro video)"
+                writeHead(out, 504, "Gateway Timeout", mapOf("Content-Length" to "0", "Connection" to "close"))
+                return "el codificador no entregó cuadros a tiempo"
+            }
+            if (cancelled.get()) return "la cortó Castly (stop, salto u otro video)"
+            if (fromByte > 0L) {
+                headers["Content-Range"] = safeContentRange(fromByte)
+                writeHead(out, 206, "Partial Content", headers)
+            } else {
+                writeHead(out, 200, "OK", headers)
+            }
+            copy(source, out, session.stats, connection)
+        }
+        return "transmisión de pantalla terminada"
+    }
+
+    /** @return cómo terminó, para el informe. */
+    private fun serveWebSocket(
+        session: Session,
+        request: HttpRequest,
+        out: OutputStream,
+        cancelled: AtomicBoolean,
+        connection: StreamStats.Connection?
+    ): String {
         val headers = linkedMapOf(
             "Content-Type" to (session.contentType ?: DlnaHeaders.TS_MIME),
             "Connection" to "close",
@@ -447,9 +1109,11 @@ object MediaStreamServer {
             writeHead(out, 200, "OK", headers)
             return "respondido"
         }
-        openWebSocket(session).use { source ->
-            if (fromByte > 0) {
-                headers["Content-Range"] = "bytes $fromByte-${fromByte + OPEN_ENDED_LENGTH - 1}/*"
+        if (cancelled.get()) return "la cortó Castly (stop, salto u otro video)"
+        openWebSocket(session, cancelled).use { source ->
+            if (cancelled.get()) return "la cortó Castly (stop, salto u otro video)"
+            if (fromByte > 0L) {
+                headers["Content-Range"] = safeContentRange(fromByte)
                 writeHead(out, 206, "Partial Content", headers)
             } else {
                 writeHead(out, 200, "OK", headers)
@@ -463,37 +1127,48 @@ object MediaStreamServer {
      * Primero un socket propio; si el sitio no lo acepta o no manda nada (token de un solo uso),
      * lo que recibe el de la página.
      */
-    private fun openWebSocket(session: Session): InputStream {
-        val direct = WebSocketSource.open(upstream, session.sourceUrl, session.headers)
-        if (direct.awaitData(WEBSOCKET_DIRECT_WAIT_MS)) return direct
+    private fun openWebSocket(session: Session, cancelled: AtomicBoolean): InputStream {
+        val direct = WebSocketSource.open(upstream, session.sourceUrl, session.headers, cancelled = cancelled)
+        if (direct.awaitData(WEBSOCKET_DIRECT_WAIT_MS, cancelled)) return direct
         val why = direct.failure ?: "no mandó nada en ${WEBSOCKET_DIRECT_WAIT_MS / 1000} s"
         direct.close()
+        if (cancelled.get()) throw SourceFailed("cancelado")
         Log.w(TAG, "WebSocket propio sin datos ($why): se pide a la página")
-        val relay = PageRelay.open(session.sourceUrl)
-        if (relay.awaitData(WEBSOCKET_RELAY_WAIT_MS)) {
+        val relay = PageRelay.open(session.sourceUrl, cancelled = cancelled)
+        if (relay.awaitData(WEBSOCKET_RELAY_WAIT_MS, cancelled)) {
             onPageRelay?.invoke()
             return relay
         }
         relay.close()
+        if (cancelled.get()) throw SourceFailed("cancelado")
         val message = "WebSocket: $why; la página tampoco pasó datos"
         session.stats.sourceEnded(message)
         throw SourceFailed(message)
     }
 
-    private fun serveSubtitles(session: Session, request: HttpRequest, out: OutputStream): String {
+    private fun serveSubtitles(
+        session: Session,
+        request: HttpRequest,
+        out: OutputStream,
+        vtt: Boolean = false
+    ): String {
         val subtitles = session.subtitles ?: run {
             writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
             return "404, el video no tiene subtítulos"
         }
         // En HLS cada salto es un stream nuevo que el TV cuenta desde 0
         val offset = if (session.isHls) (session.startOffsetSec * 1000).toLong() else 0L
-        val body = subtitles.toSrt(offset).toByteArray(Charsets.UTF_8)
-        writeHead(out, 200, "OK", linkedMapOf(
-            "Content-Type" to "text/srt; charset=utf-8",
+        val text = if (vtt) subtitles.toVtt(offset) else subtitles.toSrt(offset)
+        val body = text.toByteArray(Charsets.UTF_8)
+        val contentType = if (vtt) "text/vtt; charset=utf-8" else "text/srt; charset=utf-8"
+        val headers = linkedMapOf(
+            "Content-Type" to contentType,
             "Content-Length" to body.size.toString(),
             "Connection" to "close",
             "transferMode.dlna.org" to "Interactive"
-        ))
+        )
+        addCorsHeaders(headers)
+        writeHead(out, 200, "OK", headers)
         if (request.method != "HEAD") {
             out.write(body)
             out.flush()
@@ -509,6 +1184,97 @@ object MediaStreamServer {
     /** "bytes=1234-" o "bytes=1234-5678" -> 1234; 0 si no hay Range o no se entiende. */
     internal fun rangeStart(range: String?): Long =
         range?.trim()?.removePrefix("bytes=")?.substringBefore('-')?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+
+    internal sealed class ByteRangeResult {
+        data object None : ByteRangeResult()
+        data class Valid(val start: Long, val endInclusive: Long) : ByteRangeResult()
+        data object Unsatisfiable : ByteRangeResult()
+    }
+
+    internal fun parseHttpByteRange(rangeHeader: String?, totalLength: Long): ByteRangeResult {
+        val header = rangeHeader?.trim()?.takeIf { it.isNotEmpty() } ?: return ByteRangeResult.None
+        if (totalLength <= 0L) return ByteRangeResult.Unsatisfiable
+        if (!header.startsWith("bytes=", ignoreCase = true)) return ByteRangeResult.None
+        val spec = header.substring(6).trim().substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return ByteRangeResult.Unsatisfiable
+        val startPart = spec.substring(0, dash).trim()
+        val endPart = spec.substring(dash + 1).trim()
+        if (startPart.isEmpty()) {
+            val suffix = endPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            if (suffix <= 0L) return ByteRangeResult.Unsatisfiable
+            val start = (totalLength - suffix).coerceAtLeast(0L)
+            return ByteRangeResult.Valid(start, totalLength - 1L)
+        }
+        val start = startPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+        if (start < 0L || start >= totalLength) return ByteRangeResult.Unsatisfiable
+        val end = if (endPart.isEmpty()) {
+            totalLength - 1L
+        } else {
+            val parsedEnd = endPart.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            if (parsedEnd < start) return ByteRangeResult.Unsatisfiable
+            parsedEnd.coerceAtMost(totalLength - 1L)
+        }
+        return ByteRangeResult.Valid(start, end)
+    }
+
+    private data class LocalSpan(val start: Long, val endInclusive: Long, val status: Int, val reason: String)
+
+    /** Sirve un archivo local (`LocalMediaSource`) con soporte completo de Range (`206` y `416`). */
+    private fun serveLocalFile(session: Session, request: HttpRequest, out: OutputStream, connection: StreamStats.Connection?): String {
+        val source = session.localSource ?: run {
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
+            return "404, archivo local no disponible"
+        }
+        val total = source.sizeBytes
+        if (total <= 0L) {
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
+            return "404, archivo local vacío"
+        }
+        val headers = linkedMapOf(
+            "Content-Type" to (session.contentType ?: source.mimeType),
+            "Accept-Ranges" to "bytes",
+            "Connection" to "close",
+            "transferMode.dlna.org" to "Streaming",
+            "contentFeatures.dlna.org" to DlnaHeaders.SEEKABLE_FEATURES
+        )
+        addCorsHeaders(headers)
+        addCaptionHeader(session, headers)
+        if (request.method == "HEAD") {
+            headers["Content-Length"] = total.toString()
+            writeHead(out, 200, "OK", headers)
+            return "respondido"
+        }
+        val span = when (val r = parseHttpByteRange(request.headers["range"], total)) {
+            ByteRangeResult.None -> LocalSpan(0L, total - 1L, 200, "OK")
+            is ByteRangeResult.Valid -> {
+                headers["Content-Range"] = "bytes ${r.start}-${r.endInclusive}/$total"
+                LocalSpan(r.start, r.endInclusive, 206, "Partial Content")
+            }
+            ByteRangeResult.Unsatisfiable -> {
+                writeHead(out, 416, "Range Not Satisfiable", mapOf(
+                    "Content-Range" to "bytes */$total",
+                    "Content-Length" to "0",
+                    "Connection" to "close"
+                ))
+                return "416, rango fuera de límite"
+            }
+        }
+        val length = span.endInclusive - span.start + 1L
+        headers["Content-Length"] = length.toString()
+        val opened = try {
+            source.open(span.start)
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo abrir archivo local (${e.message})")
+            writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+            return "404, no se pudo abrir el archivo local"
+        }
+        opened.use { input ->
+            writeHead(out, span.status, span.reason, headers)
+            copy(input, out, session.stats, connection, maxBytes = length)
+        }
+        return if (span.status == 206) "rango local ${span.start}-${span.endInclusive}" else "se mandó archivo local completo"
+    }
 
     /** @return cómo terminó, para el informe. */
     private fun serveProgressive(session: Session, request: HttpRequest, out: OutputStream, connection: StreamStats.Connection?): String {
@@ -537,10 +1303,12 @@ object MediaStreamServer {
                 "transferMode.dlna.org" to "Streaming",
                 "contentFeatures.dlna.org" to DlnaHeaders.SEEKABLE_FEATURES
             )
+            addCorsHeaders(headers)
             addCaptionHeader(session, headers)
             val contentRange = resp.header("Content-Range")
             if (request.method == "HEAD") {
-                val total = contentRange?.substringAfter('/')?.toLongOrNull() ?: resp.header("Content-Length")?.toLongOrNull()
+                val total = contentRange?.substringAfter('/')?.toLongOrNull()
+                    ?: if (resp.code == 206) null else resp.header("Content-Length")?.toLongOrNull()
                 total?.let { headers["Content-Length"] = it.toString() }
                 writeHead(out, 200, "OK", headers)
                 return "respondido"
@@ -554,12 +1322,20 @@ object MediaStreamServer {
         }
     }
 
-    private fun copy(input: InputStream, out: OutputStream, stats: StreamStats, connection: StreamStats.Connection?) {
+    private fun copy(
+        input: InputStream,
+        out: OutputStream,
+        stats: StreamStats,
+        connection: StreamStats.Connection?,
+        maxBytes: Long = Long.MAX_VALUE
+    ) {
         val buffer = ByteArray(COPY_BUFFER)
-        while (true) {
+        var remaining = maxBytes
+        while (remaining > 0L) {
             val readStart = System.nanoTime()
+            val toRead = minOf(buffer.size.toLong(), remaining).toInt()
             val read = try {
-                input.read(buffer)
+                input.read(buffer, 0, toRead)
             } catch (e: IOException) {
                 stats.sourceEnded("La descarga desde la página se cortó: ${e.message}")
                 throw SourceFailed(e.message.orEmpty())
@@ -569,16 +1345,20 @@ object MediaStreamServer {
             val writeStart = System.nanoTime()
             out.write(buffer, 0, read)
             connection?.sent(read, System.nanoTime() - writeStart)
+            if (maxBytes != Long.MAX_VALUE) remaining -= read
         }
         out.flush()
     }
 
     // ── HTTP minimo ──────────────────────────────────────────────────────────
 
-    private data class HttpRequest(
+    private class HttpRequest(
         val method: String,
         val path: String,
-        val headers: Map<String, String> // claves en minuscula
+        val headers: Map<String, String>, // claves en minuscula
+        val query: Map<String, String> = emptyMap(),
+        val body: ByteArray = ByteArray(0),
+        val bodyTooLarge: Boolean = false
     )
 
     private fun readRequest(input: InputStream): HttpRequest? {
@@ -594,7 +1374,47 @@ object MediaStreamServer {
             val idx = line.indexOf(':')
             if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
         }
-        return HttpRequest(parts[0].uppercase(), parts[1].substringBefore('?'), headers)
+        val method = parts[0].uppercase()
+        val path = normalizeTargetPath(parts[1])
+        val query = parseQuery(parts[1])
+        val rawLength = headers["content-length"]
+        val contentLength = if (rawLength != null) {
+            rawLength.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+        } else {
+            0
+        }
+        if (contentLength > MAX_POST_BODY_BYTES) {
+            return HttpRequest(method, path, headers, query, bodyTooLarge = true)
+        }
+        val body = if (method == "POST" && contentLength > 0) {
+            val bytes = ByteArray(contentLength)
+            var offset = 0
+            while (offset < contentLength) {
+                val read = input.read(bytes, offset, contentLength - offset)
+                if (read < 0) return null
+                offset += read
+            }
+            bytes
+        } else {
+            ByteArray(0)
+        }
+        return HttpRequest(method, path, headers, query, body)
+    }
+
+    private fun parseQuery(rawTarget: String): Map<String, String> {
+        val rawQuery = rawTarget.substringAfter('?', "")
+        if (rawQuery.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eq = pair.indexOf('=')
+            val rawKey = if (eq >= 0) pair.substring(0, eq) else pair
+            val rawVal = if (eq >= 0) pair.substring(eq + 1) else ""
+            val key = runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+            val value = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
+            if (key.isNotEmpty()) result[key] = value
+        }
+        return result
     }
 
     private fun readLine(input: InputStream): String? {
@@ -622,7 +1442,8 @@ object MediaStreamServer {
         // (equipos donde no se llama wlan0, Ethernet, o los tests sin ConnectivityManager)
         com.personal.castly.cast.LanNetwork.status().ipv4?.let { return it }
         var fallback: String? = null
-        for (intf in NetworkInterface.getNetworkInterfaces()) {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+        for (intf in interfaces) {
             if (!intf.isUp || intf.isLoopback) continue
             for (addr in intf.inetAddresses) {
                 if (addr !is Inet4Address || addr.isLoopbackAddress) continue

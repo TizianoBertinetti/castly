@@ -1,0 +1,184 @@
+package com.personal.castly.ui.browser
+
+import com.personal.castly.core.sniffer.StreamType
+import com.personal.castly.core.sniffer.VideoUrl
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DetectedVideoCatalogTest {
+
+    @Test
+    fun `conserva multiples videos de hosts o carpetas distintas y fusiona repetidos`() {
+        val catalog = DetectedVideoCatalog()
+        val ad = VideoUrl("https://ads.example.net/promo/clip.mp4", StreamType.MP4)
+        val movie = VideoUrl("https://cdn.example.com/movie/master.m3u8", StreamType.HLS)
+        val embed = VideoUrl("https://mirror.example.org/watch/stream.mpd", StreamType.DASH)
+
+        assertTrue(catalog.onDetected(ad, nowMs = 1_000L))
+        assertTrue(catalog.onDetected(movie, nowMs = 1_500L))
+        assertTrue(catalog.onDetected(embed, nowMs = 2_000L))
+        assertEquals(3, catalog.videos.size)
+        // Por prioridad: HLS/DASH empata en prioridad 3 y gana el más reciente (DASH 2_000 > HLS 1_500 > MP4)
+        assertEquals(embed.url, catalog.active?.url)
+
+        // Misma URL con headers/sourceFrame más ricos se fusiona sin duplicar
+        assertTrue(
+            catalog.onDetected(
+                VideoUrl(
+                    url = movie.url,
+                    type = StreamType.HLS,
+                    headers = mapOf("Referer" to "https://player.example.com/"),
+                    sourceFrame = "https://player.example.com/embed/1"
+                ),
+                nowMs = 2_500L
+            )
+        )
+        assertEquals(3, catalog.videos.size)
+        val merged = catalog.videos.first { it.url == movie.url }
+        assertEquals("https://player.example.com/", merged.headers["Referer"])
+        assertEquals("https://player.example.com/embed/1", merged.sourceFrame)
+    }
+
+    @Test
+    fun `agrupa subplaylists HLS en mismo host y carpeta salvo llegada del master`() {
+        val catalog = DetectedVideoCatalog()
+        assertTrue(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/720.m3u8", StreamType.HLS), 1_000L))
+        // Otra variante en misma carpeta dentro de 8s se descarta
+        assertFalse(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/audio.m3u8", StreamType.HLS), 2_000L))
+        assertEquals(1, catalog.videos.size)
+
+        // Si llega master/playlist dentro de 8s en la misma carpeta, promueve reemplazando a la variante suelta
+        assertTrue(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/master.m3u8", StreamType.HLS), 3_000L))
+        assertEquals(1, catalog.videos.size)
+        assertEquals("https://cdn.example.com/s1/master.m3u8", catalog.active?.url)
+
+        // Pasados > 8s o desde otra carpeta, sí se agrega como otro video distinto
+        assertTrue(catalog.onDetected(VideoUrl("https://cdn.example.com/s2/index.m3u8", StreamType.HLS), 4_000L))
+        assertEquals(2, catalog.videos.size)
+    }
+
+    @Test
+    fun `seleccion manual se preserva remove limpia seleccion y respeta tope maximo`() {
+        val catalog = DetectedVideoCatalog()
+        val mp4 = VideoUrl("https://cdn.example.com/v.mp4", StreamType.MP4)
+        val hls = VideoUrl("https://cdn.example.com/live/v.m3u8", StreamType.HLS)
+        catalog.onDetected(mp4, 1_000L)
+        catalog.onDetected(hls, 2_000L)
+        assertEquals(hls.url, catalog.active?.url)
+
+        assertTrue(catalog.select(mp4.url))
+        assertEquals(mp4.url, catalog.active?.url)
+
+        // Llenar más allá de MAX_DETECTED_VIDEOS con streams WebSocket de mayor prioridad no desaloja la selección manual
+        for (i in 1..DetectedVideoCatalog.MAX_DETECTED_VIDEOS + 2) {
+            catalog.onDetected(VideoUrl("wss://ws$i.example.com/stream", StreamType.WEBSOCKET), 3_000L + i)
+        }
+        assertEquals(DetectedVideoCatalog.MAX_DETECTED_VIDEOS, catalog.videos.size)
+        assertEquals(mp4.url, catalog.active?.url)
+        assertEquals(StreamType.WEBSOCKET, catalog.videos.first().type)
+
+        // onAudioOnly / remove limpia la selección actual si correspondía
+        assertTrue(catalog.remove(mp4.url))
+        assertEquals(StreamType.WEBSOCKET, catalog.active?.type)
+
+        // setResolved reemplaza todo con la URL resuelta del extractor
+        val yt = VideoUrl("https://youtube.com/watch?v=abc", StreamType.HLS, pageUrl = "https://youtube.com/watch?v=abc")
+        catalog.setResolved(yt, 10_000L)
+        assertEquals(listOf(yt), catalog.videos)
+        assertEquals(yt, catalog.active)
+
+        catalog.clear()
+        assertTrue(catalog.videos.isEmpty())
+        assertNull(catalog.active)
+    }
+
+    @Test
+    fun `master agrupa variantes en misma carpeta y subcarpetas incluso tras ocho segundos`() {
+        val catalog = DetectedVideoCatalog()
+        assertTrue(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/master.m3u8", StreamType.HLS), 1_000L))
+
+        // Pasados 60 s, variantes adaptativas de la misma carpeta o subcarpeta no se duplican
+        assertFalse(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/1080p.m3u8", StreamType.HLS), 61_000L))
+        assertFalse(catalog.onDetected(VideoUrl("https://cdn.example.com/s1/720p/index.m3u8", StreamType.HLS), 62_000L))
+        assertEquals(1, catalog.videos.size)
+
+        // Si las variantes llegan antes que el master (incluso > 8 s entre sí), el master las reemplaza limpiamente
+        val late = DetectedVideoCatalog()
+        val v720 = VideoUrl("https://cdn.example.com/vod/720.m3u8", StreamType.HLS)
+        val v360 = VideoUrl("https://cdn.example.com/vod/360/index.m3u8", StreamType.HLS)
+        assertTrue(late.onDetected(v720, 1_000L))
+        assertTrue(late.onDetected(v360, 12_000L))
+        assertTrue(late.select(v360.url))
+        assertTrue(late.onDetected(VideoUrl("https://cdn.example.com/vod/master.m3u8", StreamType.HLS), 20_000L))
+        assertEquals(1, late.videos.size)
+        assertEquals("https://cdn.example.com/vod/master.m3u8", late.active?.url)
+
+        // Dos canales distintos no-master en misma carpeta con > 8 s de diferencia siguen coexistiendo
+        val multi = DetectedVideoCatalog()
+        assertTrue(multi.onDetected(VideoUrl("https://cdn.example.com/live/ch1.m3u8", StreamType.HLS), 1_000L))
+        assertTrue(multi.onDetected(VideoUrl("https://cdn.example.com/live/ch2.m3u8", StreamType.HLS), 15_000L))
+        assertEquals(2, multi.videos.size)
+    }
+
+    @Test
+    fun `shouldClearCatalogOnNavigation limpia en SPA y reload sin romper hash ni stream directo`() {
+        // Cambio real de ruta o query en SPA: limpia
+        assertTrue(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "https://sitio.example/ver/pelicula-1",
+                nextUrl = "https://sitio.example/ver/pelicula-2",
+                isReload = false,
+                hasDirectVideoMatch = false
+            )
+        )
+        assertTrue(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "https://sitio.example/watch?v=uno",
+                nextUrl = "https://sitio.example/watch?v=dos",
+                isReload = false,
+                hasDirectVideoMatch = false
+            )
+        )
+
+        // Cambio solo de fragmento (#): conserva
+        assertFalse(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "https://sitio.example/ver/pelicula-1#player",
+                nextUrl = "https://sitio.example/ver/pelicula-1#comentarios",
+                isReload = false,
+                hasDirectVideoMatch = false
+            )
+        )
+
+        // Recarga explícita en misma URL: limpia
+        assertTrue(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "https://sitio.example/ver/pelicula-1",
+                nextUrl = "https://sitio.example/ver/pelicula-1",
+                isReload = true,
+                hasDirectVideoMatch = false
+            )
+        )
+
+        // Stream directo ya detectado (C-3) o URL inicial vacía: conserva
+        assertFalse(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "https://sitio.example/",
+                nextUrl = "https://cdn.example/video.m3u8",
+                isReload = false,
+                hasDirectVideoMatch = true
+            )
+        )
+        assertFalse(
+            shouldClearCatalogOnNavigation(
+                previousUrl = "",
+                nextUrl = "https://sitio.example/",
+                isReload = false,
+                hasDirectVideoMatch = false
+            )
+        )
+    }
+}

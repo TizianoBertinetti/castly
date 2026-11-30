@@ -294,4 +294,31 @@ class CastReportTest {
         assertEquals(listOf("video/mpeg", "audio/mpeg"), mimes)
         assertEquals(listOf("AVC_TS_HD_EU_ISO"), profiles)
     }
+
+    @Test
+    fun recoveredPhoneDropOnEarlierStreamDoesNotMaskLaterTvError() {
+        val report = castedReport()
+        now += 1_200
+        report.tvState("PLAYING", "OK", 0)
+        // Primera conexión sufrió corte de red del celular, luego se retomó con un stream nuevo
+        val firstConnection = report.stats.connect("GET", null, "Samsung")
+        now += 1_000
+        firstConnection.sent(200_000, 100_000_000)
+        firstConnection.finish(MediaStreamServer.PHONE_NETWORK_DROP)
+
+        // En el stream retomado, el que corta con error es el TV
+        now += 500
+        report.streamReady(
+            MediaStreamServer.Session("ef56ab78", MediaStreamServer.Kind.HLS_TS, video.url, emptyMap()),
+            "http://192.168.1.20:46000/stream.ts?id=ef56ab78&t=1"
+        )
+        report.step("Play: OK")
+        now += 500
+        report.tvConnection(bytes = 400_000, waitingMs = 100, sendingMs = 100, end = "el TV cortó (Connection reset)")
+        report.finish(PlaybackWatcher.TV_ERROR)
+
+        val diagnosis = report.diagnose()
+        assertFalse("No debe culpar un corte previo ya recuperado: ${diagnosis.title}", "celular" in diagnosis.title.lowercase())
+        assertFalse("No debe atribuirlo a batería/red de pantalla apagada: ${diagnosis.advice}", "pantalla apagada" in diagnosis.advice.lowercase())
+    }
 }
