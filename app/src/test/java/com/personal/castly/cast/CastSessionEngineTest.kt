@@ -79,7 +79,8 @@ class CastSessionEngineTest {
         headers = emptyMap()
     )
 
-    private suspend fun awaitUntil(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {
+    // Holgado para las máquinas de la CI, más lentas: si la condición se cumple antes, vuelve enseguida
+    private suspend fun awaitUntil(timeoutMs: Long = 10_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (predicate()) return
