@@ -1,0 +1,453 @@
+/**
+ * video_sniffer.js
+ *
+ * Script inyectado en cada página (y sus iframes) para capturar URLs de video
+ * que se asignan dinámicamente via JavaScript — ANTES de que hagan la petición de red.
+ *
+ * Técnicas cubiertas:
+ * 1. HTMLVideoElement.src / HTMLVideoElement.setAttribute('src')
+ * 2. HTMLSourceElement.src / setAttribute('src')
+ * 3. window.fetch() — URL, JSON con URLs adentro y playlists HLS por contenido
+ * 4. XMLHttpRequest — ídem (texto y arraybuffer)
+ * 5. MutationObserver — <video>/<source> agregados al DOM o con el atributo src cambiado
+ * 6. WebSocket — players que reciben MPEG-TS por un socket y lo dibujan en un <canvas> (JSMpeg)
+ *
+ * Los sitios de deportes suelen servir el .m3u8 disfrazado (.txt, .css, .png, sin extensión,
+ * con Content-Type falso): por eso se mira si la respuesta EMPIEZA con "#EXTM3U".
+ * Lo que se le asigna a un <video> es video aunque la URL no lo diga (p.ej. /p.php?v=… que
+ * redirige a un MP4): eso se reporta siempre, sin mirar la extensión.
+ *
+ * Lo que se le asigna a un <audio> (música de fondo, aunque sea un .mp4) se avisa aparte para
+ * que nunca se tome como el video.
+ *
+ * Comunicación con Kotlin: AndroidBridge.onVideoDetected(url, frameUrl),
+ * AndroidBridge.onHlsDetected(url, frameUrl) para playlists reconocidos por contenido,
+ * AndroidBridge.onMediaSource(url, frameUrl) para el src de un <video> y
+ * AndroidBridge.onAudioSource(url, frameUrl) para el de un <audio> y
+ * AndroidBridge.onSubtitleSource(url, lang, label) para los <track> de subtítulos,
+ * AndroidBridge.onWebSocketStream(url, frameUrl) para un WebSocket que trae MPEG-TS,
+ * AndroidBridge.onWebSocketData(url, base64) con sus datos cuando isRelaying(url) y
+ * AndroidBridge.onUnsupportedPlayer(kind, url) para un video que no se puede mandar.
+ *
+ * NOTA: Se registra como document-start script (WebViewCompat.addDocumentStartJavaScript),
+ * así corre antes que los scripts de la página y también dentro de los iframes del player.
+ * Si el WebView no lo soporta, se inyecta con evaluateJavascript en el frame principal.
+ */
+(function castlySniffer() {
+    'use strict';
+
+    // Evitar doble inyección en la misma página
+    if (window.__castlySnifferActive) return;
+    Object.defineProperty(window, '__castlySnifferActive', { value: true, enumerable: false });
+
+    // ── Ganchos invisibles ───────────────────────────────────────────────────
+    // Algunos players (anti-adblock / anti-devtools) revisan que fetch y XHR sigan siendo
+    // "[native code]" y se niegan a arrancar si no. Hacemos que toString devuelva el original.
+    const nativeToString = Function.prototype.toString;
+    const masked = new WeakMap();
+    function toStringProxy() {
+        return nativeToString.call(masked.has(this) ? masked.get(this) : this);
+    }
+    masked.set(toStringProxy, nativeToString);
+    try { Object.defineProperty(toStringProxy, 'name', { value: 'toString' }); } catch (e) {}
+    Function.prototype.toString = toStringProxy;
+    function mask(fake, original) {
+        masked.set(fake, original);
+        try { Object.defineProperty(fake, 'name', { value: original.name }); } catch (e) {}
+        return fake;
+    }
+
+    // ── Patrones de URLs de video ────────────────────────────────────────────
+    // Solo extensiones/rutas inequívocas: "manifest", "playlist" o "/stream/" a secas
+    // matchean manifest.json, playlists de música, APIs, etc.
+    // Se miran contra la ruta: en los parámetros suele venir otra URL que no es el video (el ping
+    // de estadísticas de JW Player lleva "…mpd", la página de un player lleva "?url=…m3u8").
+    const VIDEO_PATTERNS = [
+        /\.m3u8(\/|$)/i,
+        /\.mpd(\/|$)/i,
+        /\.mp4(\/|$)/i,
+        /\/hls\//i,
+        /\/dash\//i,
+    ];
+
+    function isVideoUrl(url) {
+        if (!url || typeof url !== 'string') return false;
+        if (url.startsWith('blob:') || url.startsWith('data:')) return false;
+        let path;
+        try {
+            path = new URL(url, document.baseURI || window.location.href).pathname;
+        } catch (e) {
+            return false;
+        }
+        return VIDEO_PATTERNS.some(pattern => pattern.test(path));
+    }
+
+    /** Los players suelen usar rutas relativas: el TV necesita la URL absoluta. */
+    function toAbsolute(url) {
+        try {
+            return new URL(url, document.baseURI || window.location.href).href;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function urlOf(input) {
+        if (!input) return null;
+        if (typeof input === 'string') return input;
+        return input.url || input.href || String(input);
+    }
+
+    const reported = new Set();
+
+    function bridge(method, absolute) {
+        try {
+            if (window.AndroidBridge && window.AndroidBridge[method]) {
+                window.AndroidBridge[method](absolute, window.location.href);
+            }
+        } catch (e) {
+            // AndroidBridge no disponible
+        }
+    }
+
+    function reportUrl(url) {
+        url = urlOf(url);
+        if (!isVideoUrl(url)) return;
+        const absolute = toAbsolute(url);
+        if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
+        reported.add(absolute);
+        bridge('onVideoDetected', absolute);
+    }
+
+    /** src de un <video> (o de un <source> dentro de uno): se reporta sin importar la extensión. */
+    function reportMediaSource(url) {
+        url = urlOf(url);
+        if (!url || typeof url !== 'string' || url.startsWith('blob:') || url.startsWith('data:')) return;
+        const absolute = toAbsolute(url);
+        if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
+        reported.add(absolute);
+        bridge('onMediaSource', absolute);
+    }
+
+    /** src de un <audio>: se avisa para descartarlo, aunque ya se haya reportado como video. */
+    const audioReported = new Set();
+    function reportAudioSource(url) {
+        url = urlOf(url);
+        if (!url || typeof url !== 'string' || url.startsWith('blob:') || url.startsWith('data:')) return;
+        const absolute = toAbsolute(url);
+        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute)) return;
+        audioReported.add(absolute);
+        reported.add(absolute); // que fetch/XHR no lo reporten después como video
+        bridge('onAudioSource', absolute);
+    }
+
+    function isVideoSource(el) {
+        if (el instanceof HTMLVideoElement) return true;
+        return el instanceof HTMLSourceElement && el.parentNode instanceof HTMLVideoElement;
+    }
+
+    function isAudioSource(el) {
+        if (el instanceof HTMLAudioElement) return true;
+        return el instanceof HTMLSourceElement && el.parentNode instanceof HTMLAudioElement;
+    }
+
+    /**
+     * Elementos <video>/<audio>/<source>: los de video se reportan siempre, los de audio se
+     * descartan y un <source> todavía suelto, por patrón.
+     */
+    function reportElementSource(el, value) {
+        if (isVideoSource(el)) reportMediaSource(value);
+        else if (isAudioSource(el)) reportAudioSource(value);
+        else reportUrl(value);
+    }
+
+    function reportHlsResponse(url) {
+        const absolute = toAbsolute(urlOf(url));
+        if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
+        reported.add(absolute);
+        bridge('onHlsDetected', absolute);
+    }
+
+    function reportUrlsInText(text) {
+        if (!text || text.length > 200000) return; // Evitar procesar respuestas enormes
+        // JSON suele escapar las barras: "https:\/\/cdn\/video.m3u8"
+        const unescaped = text.split('\\/').join('/');
+        const matches = unescaped.match(/https?:\/\/[^"'\s\\<>]+/g) || [];
+        matches.filter(isVideoUrl).forEach(reportUrl);
+    }
+
+    function startsWithM3u(text) {
+        return typeof text === 'string' && text.replace(/^﻿/, '').trimStart().startsWith('#EXTM3U');
+    }
+
+    const M3U_BYTES = [0x23, 0x45, 0x58, 0x54, 0x4D, 0x33, 0x55]; // "#EXTM3U"
+    function bytesStartWithM3u(buffer) {
+        try {
+            let bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 64));
+            let i = 0;
+            if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3; // BOM
+            while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x0A || bytes[i] === 0x0D || bytes[i] === 0x09)) i++;
+            return M3U_BYTES.every((b, k) => bytes[i + k] === b);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /** Tipos que nunca son un playlist: no vale la pena mirar el contenido. */
+    function isSurelyMedia(contentType) {
+        return /^(video\/(mp2t|mp4|webm)|audio\/|font\/)/i.test(contentType) || contentType.includes('event-stream');
+    }
+
+    // ── 1-2. Interceptar el setter de src de <video>/<audio> y de <source> ───
+    function hookSrcSetter(proto) {
+        const descriptor = Object.getOwnPropertyDescriptor(proto, 'src');
+        if (!descriptor || !descriptor.set) return;
+        const origSet = descriptor.set;
+        Object.defineProperty(proto, 'src', {
+            set: mask(function(val) {
+                reportElementSource(this, val);
+                origSet.call(this, val);
+            }, origSet),
+            get: descriptor.get,
+            configurable: true,
+            enumerable: descriptor.enumerable
+        });
+    }
+    hookSrcSetter(HTMLMediaElement.prototype);
+    hookSrcSetter(HTMLSourceElement.prototype);
+
+    // new Audio(url) carga la URL sin pasar por el setter de src
+    const OrigAudio = window.Audio;
+    if (typeof OrigAudio === 'function') {
+        window.Audio = mask(new Proxy(OrigAudio, {
+            construct(target, args, newTarget) {
+                if (args.length) reportAudioSource(args[0]);
+                return Reflect.construct(target, args, newTarget);
+            }
+        }), OrigAudio);
+    }
+
+    // ── 2. Interceptar setAttribute para src ─────────────────────────────────
+    const origSetAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = mask(function setAttribute(name, value) {
+        if (String(name).toLowerCase() === 'src' &&
+            (this instanceof HTMLMediaElement || this instanceof HTMLSourceElement)) {
+            reportElementSource(this, value);
+        }
+        return origSetAttribute.apply(this, arguments);
+    }, origSetAttribute);
+
+    // ── 3. Interceptar fetch() ───────────────────────────────────────────────
+    const origFetch = window.fetch;
+    if (origFetch) {
+        window.fetch = mask(function fetch(input, init) {
+            const url = urlOf(input);
+            reportUrl(url);
+
+            return origFetch.apply(this, arguments).then(function(response) {
+                try {
+                    inspectFetchResponse(response, url);
+                } catch (e) {}
+                return response;
+            });
+        }, origFetch);
+    }
+
+    function inspectFetchResponse(response, requestUrl) {
+        const url = response.url || requestUrl;
+        const contentType = (response.headers.get('content-type') || '').toLowerCase();
+        if (contentType.includes('mpegurl')) {
+            reportHlsResponse(url);
+            return;
+        }
+        if (isSurelyMedia(contentType) || !response.body) return;
+        const length = parseInt(response.headers.get('content-length') || '0', 10);
+
+        if ((contentType.includes('json') || contentType.includes('text/plain')) && length < 200000) {
+            // Puede ser un playlist con Content-Type de texto o un JSON con la URL del video
+            response.clone().text().then(function(text) {
+                if (startsWithM3u(text)) reportHlsResponse(url);
+                else reportUrlsInText(text);
+            }).catch(function() {});
+            return;
+        }
+        // Cualquier otra cosa (octet-stream, image/png, text/css...): mirar solo los primeros bytes
+        const reader = response.clone().body.getReader();
+        reader.read().then(function(chunk) {
+            if (chunk && chunk.value && bytesStartWithM3u(chunk.value.buffer.slice(
+                chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 64)))) {
+                reportHlsResponse(url);
+            }
+            reader.cancel().catch(function() {});
+        }).catch(function() {});
+    }
+
+    // ── 4. Interceptar XMLHttpRequest ────────────────────────────────────────
+    const origXhrOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = mask(function open(method, url) {
+        reportUrl(url);
+        const requestUrl = urlOf(url);
+        this.addEventListener('load', function() {
+            try {
+                const contentType = (this.getResponseHeader('content-type') || '').toLowerCase();
+                const finalUrl = this.responseURL || requestUrl;
+                if (contentType.includes('mpegurl')) {
+                    reportHlsResponse(finalUrl);
+                } else if (this.responseType === '' || this.responseType === 'text') {
+                    const text = this.responseText;
+                    if (startsWithM3u(text)) reportHlsResponse(finalUrl);
+                    else if (!isSurelyMedia(contentType)) reportUrlsInText(text);
+                } else if (this.responseType === 'arraybuffer' && this.response && !isSurelyMedia(contentType)) {
+                    if (bytesStartWithM3u(this.response)) reportHlsResponse(finalUrl);
+                }
+            } catch (e) {}
+        });
+        return origXhrOpen.apply(this, arguments);
+    }, origXhrOpen);
+
+    // ── 6. WebSockets con video (players JSMpeg: MPEG-TS dibujado en un <canvas>) ─
+    // sportplus.watch y parecidos no tienen URL de video: el player abre un WebSocket con un token
+    // y recibe MPEG-TS. Se avisa la URL para que el celular abra el suyo y, si el sitio no lo
+    // acepta, le pase al celular lo que recibe el de la página ("relay").
+    const nativeBtoa = window.btoa;
+    const TS_PACKET = 188;
+    const SNIFF_MESSAGES = 4;
+    const UNSUPPORTED_AFTER_BYTES = 32 * 1024;
+
+    function bridgeWs(method, a, b) {
+        try {
+            if (window.AndroidBridge && window.AndroidBridge[method]) {
+                return window.AndroidBridge[method](a, b);
+            }
+        } catch (e) {}
+        return undefined;
+    }
+
+    function startsWithTs(bytes) {
+        return bytes.length > 0 && bytes[0] === 0x47 && (bytes.length <= TS_PACKET || bytes[TS_PACKET] === 0x47);
+    }
+
+    /** JSMpeg viejo: cabecera "jsmp" y después video MPEG-1 crudo, sin TS. */
+    function startsWithJsmp(bytes) {
+        return bytes.length >= 4 && bytes[0] === 0x6A && bytes[1] === 0x73 && bytes[2] === 0x6D && bytes[3] === 0x70;
+    }
+
+    function toBase64(bytes) {
+        let text = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+            text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        return nativeBtoa.call(window, text);
+    }
+
+    function withBytes(data, use) {
+        if (data instanceof ArrayBuffer) use(new Uint8Array(data));
+        else if (ArrayBuffer.isView(data)) use(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        else if (typeof Blob !== 'undefined' && data instanceof Blob) {
+            data.arrayBuffer().then(function(buffer) { use(new Uint8Array(buffer)); }).catch(function() {});
+        }
+    }
+
+    function watchSocket(ws, rawUrl) {
+        let url;
+        try {
+            url = new URL(String(rawUrl), document.baseURI || window.location.href).href;
+        } catch (e) {
+            return;
+        }
+        let seen = 0;
+        let seenBytes = 0;
+        let isTs = false;
+        let relaying = false;
+        let relayCheck = null;
+
+        ws.addEventListener('message', function(event) {
+            if (typeof event.data === 'string') return;
+            withBytes(event.data, function(bytes) {
+                if (isTs) {
+                    if (relaying) bridgeWs('onWebSocketData', url, toBase64(bytes));
+                    return;
+                }
+                if (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES) return;
+                seen++;
+                seenBytes += bytes.length;
+                if (startsWithTs(bytes)) {
+                    isTs = true;
+                    bridgeWs('onWebSocketStream', url, window.location.href);
+                    // El celular avisa si quiere los datos (no pudo abrir su propio socket)
+                    relayCheck = setInterval(function() {
+                        relaying = bridgeWs('isRelaying', url) === true;
+                    }, 1000);
+                } else if (startsWithJsmp(bytes) ||
+                    (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES)) {
+                    bridgeWs('onUnsupportedPlayer', 'websocket', url);
+                }
+            });
+        });
+        ws.addEventListener('close', function() {
+            if (relayCheck) clearInterval(relayCheck);
+        });
+    }
+
+    const OrigWebSocket = window.WebSocket;
+    if (typeof OrigWebSocket === 'function') {
+        window.WebSocket = mask(new Proxy(OrigWebSocket, {
+            construct(target, args, newTarget) {
+                const ws = Reflect.construct(target, args, newTarget);
+                try { watchSocket(ws, args[0]); } catch (e) {}
+                return ws;
+            }
+        }), OrigWebSocket);
+    }
+
+    // ── 5. Observar <video>/<audio>/<source> añadidos al DOM o con src nuevo ─
+    // El atributo también cubre a los players que asignan src con un setter que no pasa por
+    // nuestros ganchos (p.ej. el de un iframe limpio) y al <audio src> escrito en el HTML.
+    function reportElement(el) {
+        if (el.nodeName === 'TRACK') return reportTrack(el);
+        if (el.nodeName !== 'VIDEO' && el.nodeName !== 'AUDIO' && el.nodeName !== 'SOURCE') return;
+        reportElementSource(el, el.getAttribute('src'));
+    }
+
+    // Subtítulos del player (<track kind="subtitles" srclang="es" label="Español">)
+    function reportTrack(el) {
+        const kind = (el.getAttribute('kind') || 'subtitles').toLowerCase();
+        if (kind !== 'subtitles' && kind !== 'captions') return;
+        const src = el.getAttribute('src');
+        if (!src || src.indexOf('blob:') === 0 || src.indexOf('data:') === 0) return;
+        try {
+            if (window.AndroidBridge && window.AndroidBridge.onSubtitleSource) {
+                window.AndroidBridge.onSubtitleSource(toAbsolute(src), el.getAttribute('srclang') || '', el.getAttribute('label') || '');
+            }
+        } catch (e) {
+            // AndroidBridge no disponible
+        }
+    }
+
+    const observer = new MutationObserver(function(mutations) {
+        mutations.forEach(function(mutation) {
+            if (mutation.type === 'attributes') {
+                reportElement(mutation.target);
+                return;
+            }
+            mutation.addedNodes.forEach(function(node) {
+                reportElement(node);
+                // Buscar <video>/<audio> dentro del nodo añadido
+                if (node.querySelectorAll) node.querySelectorAll('video, audio, source, track').forEach(reportElement);
+            });
+        });
+    });
+
+    // Inyectado al inicio del documento puede no existir todavía <html>
+    function startObserving() {
+        const root = document.documentElement;
+        if (!root) return false;
+        observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+        root.querySelectorAll('video, audio, source, track').forEach(reportElement);
+        return true;
+    }
+    if (!startObserving()) {
+        document.addEventListener('readystatechange', function once() {
+            if (startObserving()) document.removeEventListener('readystatechange', once);
+        });
+    }
+})();

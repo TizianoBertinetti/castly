@@ -1,0 +1,117 @@
+package com.personal.castly.core.stream
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Cliente HTTP hacia el CDN original. Inyecta los headers capturados en el navegador
+ * (Referer, Origin, User-Agent) y las cookies vigentes del WebView en CADA peticion
+ * (playlist, segmentos y claves), que es lo que exigen los CDNs con anti-hotlinking.
+ */
+class UpstreamClient(
+    private val cookieProvider: (String) -> String? = { null }
+) {
+    /** El mismo cliente para todos (P-2): comparten el pool de conexiones y los hilos de OkHttp. */
+    private val client: OkHttpClient get() = SHARED
+
+    /**
+     * @param timeoutMs tope para el pedido completo (incluida la descarga). Solo para segmentos y
+     *        claves: el proxy de MP4 es una única descarga larga y no puede tener tope.
+     */
+    fun execute(url: String, headers: Map<String, String>, range: String? = null, timeoutMs: Long? = null): Response {
+        val builder = requestWithHeaders(url, headers).get()
+        if (range != null) builder.header("Range", range)
+        // newBuilder comparte conexiones y threads con el cliente base: crearlo por pedido es barato
+        val http = if (timeoutMs == null) client else client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        return http.newCall(builder.build()).execute()
+    }
+
+    /**
+     * WebSocket con los headers de la página (Origin, User-Agent, cookies), como lo abre el player.
+     * Sin timeout de lectura: el que lee decide cuánto esperar (ver [ByteQueueStream]).
+     */
+    fun openWebSocket(url: String, headers: Map<String, String>, listener: WebSocketListener): WebSocket =
+        webSocketClient.newWebSocket(requestWithHeaders(url, headers).build(), listener)
+
+    private val webSocketClient: OkHttpClient by lazy { client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build() }
+
+    private fun requestWithHeaders(url: String, headers: Map<String, String>): Request.Builder {
+        // OkHttp acepta ws:// y wss://; las cookies del WebView están guardadas con http(s)://
+        val builder = Request.Builder().url(url)
+        for ((k, v) in headers) {
+            val key = k.lowercase()
+            if (key in DROPPED_HEADERS || key.startsWith("sec-websocket")) continue
+            builder.header(k, v)
+        }
+        val cookies = listOfNotNull(
+            headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value,
+            cookieProvider(url.replaceFirst(Regex("^ws", RegexOption.IGNORE_CASE), "http"))
+        ).joinToString("; ")
+        if (cookies.isNotBlank()) builder.header("Cookie", cookies)
+        return builder
+    }
+
+    /** Un playlist y la URL de la que vino de verdad (después de las redirecciones). */
+    class Text(val body: String, val finalUrl: String)
+
+    /**
+     * Las rutas relativas de un playlist se resuelven contra [Text.finalUrl], como hace el
+     * navegador: si "canal.m3u8" redirige a otro servidor, los segmentos están en ese servidor.
+     */
+    fun fetchText(url: String, headers: Map<String, String>): Text =
+        execute(url, headers).use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $url")
+            Text(String(readCapped(resp, MAX_TEXT_BYTES, url), Charsets.UTF_8), resp.request.url.toString())
+        }
+
+    fun fetchBytes(url: String, headers: Map<String, String>, range: LongRange? = null, timeoutMs: Long? = null): ByteArray =
+        execute(url, headers, range?.let { "bytes=${it.first}-${it.last}" }, timeoutMs).use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $url")
+            readCapped(resp, MAX_SEGMENT_BYTES, url)
+        }
+
+    private companion object {
+        val SHARED: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
+        /** Topes de lo que se baja entero a memoria (S-7): una respuesta gigante no tira la app. */
+        const val MAX_TEXT_BYTES = 4L * 1024 * 1024        // playlists y subtítulos
+        const val MAX_SEGMENT_BYTES = 64L * 1024 * 1024    // un segmento, una clave o un init
+
+        fun readCapped(resp: Response, max: Long, url: String): ByteArray {
+            val body = resp.body ?: return ByteArray(0)
+            val declared = body.contentLength()
+            if (declared > max) throw IOException("Respuesta demasiado grande ($declared bytes) en $url")
+            val out = java.io.ByteArrayOutputStream(if (declared in 1..max) declared.toInt() else 64 * 1024)
+            body.byteStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > max) throw IOException("Respuesta demasiado grande (más de $max bytes) en $url")
+                    out.write(buf, 0, n)
+                }
+            }
+            return out.toByteArray()
+        }
+
+        /** Hop-by-hop o que OkHttp debe manejar solo (Accept-Encoding: si lo pasamos, no descomprime). */
+        val DROPPED_HEADERS = setOf(
+            "host", "range", "connection", "content-length", "accept-encoding",
+            "transfer-encoding", "upgrade", "cookie", "if-range", "if-none-match", "if-modified-since"
+        )
+    }
+}

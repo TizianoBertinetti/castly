@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tema base requerido por el Manifest (y el de Colón). La UI real la maneja Compose;
+         esto solo pinta la ventana mientras arranca. -->
+    <style name="Theme.Castly" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+    </style>
+
+    <!-- MainActivity los aplica con setTheme antes de crearse, según el tema guardado,
+         para que el arranque no parpadee en negro. Fondos = "paper" de cada paleta. -->
+    <style name="Theme.Castly.Dark" parent="Theme.Castly">
+        <item name="android:windowBackground">@color/castly_paper_dark</item>
+    </style>
+
+    <style name="Theme.Castly.Light" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/castly_paper_light</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <color name="castly_paper_dark">#0F0F10</color>
+    <color name="castly_paper_light">#F2EEE6</color>
+</resources>

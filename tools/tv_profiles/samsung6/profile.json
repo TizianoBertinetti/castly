@@ -1,0 +1,81 @@
+{
+  "_doc": "Perfil de TV virtual: Samsung Smart TV 6 Series 55\" (Tizen). Cada dato indica su fuente; 'INFERIDO' = no se encontro un dump real.",
+  "friendly_name": "[TV] Samsung 6 Series (55)",
+  "_friendly_name_src": "Formato real '[TV] Samsung 6 Series (65)' en https://github.com/cherezov/dlnap/issues/5",
+  "model_name": "UE55MU6170U",
+  "_model_name_src": "Modelo 6 Series 55\" reportado en el perfil Samsung-UHD.conf de Universal Media Server",
+  "serial": "20170113DMR",
+  "product_cap": "Tizen,Y2017,WebURIPlayable,NavigateInPause,UHD_SCREEN",
+  "_product_cap_src": "Formato real de sec:ProductCap (issue dlnap #5), ajustado al año 2017 del modelo",
+  "port": 9197,
+  "description_path": "/dmr",
+  "_port_src": "LOCATION http://<ip>:9197/dmr en NOTIFY real (openHAB Samsung TV binding, QE55Q7FNA)",
+  "ssdp_server": "SHP, UPnP/1.0, Samsung UPnP SDK/1.0",
+  "_ssdp_server_src": "NOTIFY real (openHAB Samsung TV binding)",
+  "http_server": "UPnP/1.0, Samsung AllShare Server/1.0",
+  "_http_server_src": "Respuesta HTTP real de Samsung Q60 (thibauts/node-upnp-mediarenderer-client PR #36)",
+  "media_user_agent": "DLNADOC/1.50 SEC_HHP_[TV] Samsung 6 Series (55)/1.0 UPnP/1.0",
+  "_media_user_agent_src": "Patron real 'DLNADOC/1.50 SEC_HHP_[TV] UE88KS9810/1.0 UPnP/1.0' (UMS Samsung-UHD.conf)",
+  "scpd": {
+    "/AVTransport_1.xml": "AVTransport_1.xml",
+    "/ConnectionManager_1.xml": "ConnectionManager_1.xml",
+    "/RenderingControl_1.xml": "RenderingControl_1.xml"
+  },
+  "quirks": {
+    "prepare_for_connection_error": 704,
+    "_prepare_for_connection_src": "Samsung responde 704 'Local restrictions' a PrepareForConnection (PR #36 citado arriba)",
+    "accept_hls": true,
+    "_accept_hls_src": "INFERIDO: Tizen soporta HLS (AVPlay) y UMS manda x-mpegURL a Samsung 2023; usar --hls reject para el caso estricto",
+    "require_metadata": false,
+    "_require_metadata_src": "INFERIDO: sin evidencia firme; usar --require-metadata para probar el caso estricto"
+  },
+  "sink": [
+    "http-get:*:video/mp4:*",
+    "http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_HP_HD_AAC",
+    "http-get:*:video/mp4:DLNA.ORG_PN=AVC_MP4_MP_HD_AAC",
+    "http-get:*:video/x-matroska:*",
+    "http-get:*:video/x-mkv:*",
+    "http-get:*:video/avi:*",
+    "http-get:*:video/x-msvideo:*",
+    "http-get:*:video/3gpp:*",
+    "http-get:*:video/quicktime:*",
+    "http-get:*:video/x-flv:*",
+    "http-get:*:video/webm:*",
+    "http-get:*:video/mpeg:*",
+    "http-get:*:video/mp2t:*",
+    "http-get:*:video/vnd.dlna.mpeg-tts:*",
+    "http-get:*:video/vnd.dlna.mpeg-tts:DLNA.ORG_PN=AVC_TS_HD_EU_T",
+    "http-get:*:video/mpeg:DLNA.ORG_PN=AVC_TS_HD_EU_ISO",
+    "http-get:*:video/x-ms-wmv:*",
+    "http-get:*:application/vnd.apple.mpegurl:*",
+    "http-get:*:application/x-mpegURL:*",
+    "http-get:*:audio/mpeg:*",
+    "http-get:*:audio/mp4:*",
+    "http-get:*:audio/x-flac:*",
+    "http-get:*:audio/wav:*",
+    "http-get:*:image/jpeg:*",
+    "http-get:*:image/png:*"
+  ],
+  "_sink_src": "INFERIDO: MIME types de los perfiles Samsung-UHD/Samsung-TV-2019+ de UMS (pruebas reales de formato), no un GetProtocolInfo crudo. Las entradas HLS se quitan con --hls reject.",
+  "extra_devices": [
+    {
+      "path": "/rcr/RemoteControlReceiver.xml",
+      "device_type": "urn:samsung.com:device:RemoteControlReceiver:1",
+      "service_type": "urn:samsung.com:service:MultiScreenService:1",
+      "control_url": "/smp_4_"
+    },
+    {
+      "path": "/smp_2_",
+      "device_type": "urn:samsung.com:device:MainTVServer2:1",
+      "service_type": "urn:samsung.com:service:MainTVAgent2:1",
+      "control_url": "/smp_17_"
+    },
+    {
+      "path": "/dial/dd.xml",
+      "device_type": "urn:dial-multiscreen-org:device:dialreceiver:1",
+      "service_type": "urn:dial-multiscreen-org:service:dial:1",
+      "control_url": "/RemoteControlReceiver/Control/dial"
+    }
+  ],
+  "_extra_devices_src": "Las Samsung anuncian por SSDP, con el mismo friendlyName, otros dispositivos UPnP sin AVTransport: RemoteControlReceiver y MainTVServer2 (samsungctl, openHAB) y el receptor DIAL de YouTube/Netflix. Tipos reales; rutas y controlURL aproximados. Se desactivan con --single-device."
+}

@@ -1,0 +1,3 @@
+# Herramientas de prueba de tools/ (el resto usa solo la biblioteca estándar).
+# simulador_tv.py usa Flask.
+flask>=3.0

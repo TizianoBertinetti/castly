@@ -1,0 +1,9 @@
+# Lista de dominios personalizados a bloquear
+# Un dominio por línea. Líneas que empiezan con # son comentarios.
+# Estos dominios se bloquean ADICIONALMENTE a la lista StevenBlack.
+#
+# Ejemplo:
+# ads.sitio-especifico.com
+# tracking.otro-sitio.com
+
+# Agrega aquí dominios que encuentres problemáticos durante el uso:
