@@ -88,7 +88,7 @@ class DlnaControllerTest {
 
     @Test
     fun testHeaderSpecifications() {
-        // Constants verification against docs/philips-dlna-payload.md § 3
+        // Constants captured from a real Philips TV
         assertEquals("urn:schemas-upnp-org:service:AVTransport:1", DlnaController.AV_TRANSPORT_NS)
         assertEquals("DLNADOC/1.50 UPnP/1.0 Castly/1.5", DlnaController.USER_AGENT)
         assertEquals("text/xml; charset=utf-8", DlnaController.CONTENT_TYPE)

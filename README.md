@@ -85,7 +85,7 @@ Abrí un [issue](https://github.com/TizianoBertinetti/castly/issues) contando qu
 | Diagnóstico | Ante fallas, `CastReport` analiza red, tiempos de origen vs envío al TV y errores SOAP/HTTP en un informe compartible; el navegador suma registro opcional de peticiones (`RequestLog`). |
 | AdBlock y diseño | Bloqueo por dominio con HaGeZi Pro (actualización semanal, pausa por sitio) y reglas CSS conservadoras; onboarding, favoritos en Room con `FaviconStore` en Inicio, `MiniPlayer` cápsula y 3 temas (`Claro`, `Oscuro` y `Sistema` Material You). |
 
-## Arquitectura y documentación
+## Arquitectura
 
 ```mermaid
 flowchart LR
@@ -132,18 +132,6 @@ sequenceDiagram
 | `core/adblocker/` | Parser de blocklists, motor jerárquico en memoria, descarga atómica de HaGeZi Pro y limpieza CSS. |
 | `data/` | Room v2 (`db/`, `repository/`), historial y cola persistida (`history/`), caché de mini-logos web (`favicons/`), listas IPTV (`iptv/`) y preferencias (`settings/`). |
 | `ui/` | Pantallas Compose: `home/`, `browser/` (incl. `DetectedVideosSheet`, `InlineVideoPreview`, `BrowserTabsSheet`), `cast/` (incl. `CastDeviceSheet`, `RemoteControlSheet`), `iptv/`, `settings/`, `onboarding/`, `main/`, `navigation/`, `components/` (`MiniPlayer`) y `theme/`. |
-
-### Documentación técnica completa
-
-- [Índice general (`docs/README.md`)](docs/README.md): mapa completo de la documentación.
-- [Estado del proyecto (`PROJECT_STATUS.md`)](PROJECT_STATUS.md): estado tras las Olas 1 a 4, funciones 1 a 6 y renovación UI v5 con preview Media3, qué falta validar en TV física, deuda técnica y roadmap.
-- [Arquitectura general](docs/arquitectura.md): capas, arranque, diagramas de secuencia y modelo de concurrencia.
-- [Cast, SSDP y protocolo DLNA](docs/cast-y-dlna.md): descubrimiento, acciones SOAP, DIDL-Lite, quirks por TV y resiliencia.
-- [Motor de streaming, HLS y remux](docs/streaming-y-remux.md): `MediaStreamServer`, `HlsStreamer`, demux/remux a MPEG-TS, `WebSocketSource` y subtítulos.
-- [Navegador, sniffer, AdBlock y resolvers](docs/navegador-sniffer-y-resolvers.md): endurecimiento WebView, hooks JS, anti-SSRF, bloqueador y extractores.
-- [UI, navegación, temas y accesibilidad](docs/ui-temas-y-accesibilidad.md): pantallas, flujos, paletas y accesibilidad.
-- [Datos, persistencia y seguridad](docs/datos-y-seguridad.md): Room v2, `CastHistory`, `AppSettings`, controles `S-1`..`S-8` y permisos.
-- [Desarrollo, testing y herramientas (`tools/`)](docs/desarrollo-testing-y-tools.md): dependencias, suites de test, CI y guía de scripts.
 
 ## Stack
 
@@ -208,7 +196,7 @@ python tools/find_renderers.py         # Lista TVs y renderers DLNA en la red
 
 ## Estado
 
-Proyecto en desarrollo activo: Olas 1 a 4 de correcciones y renovación de la interfaz (UI v5 con preview Media3). Compila y pasa los tests en CI, con Android Lint sin warnings en `app/src/`; falta una regresión en TVs Philips físicas sobre las últimas mejoras, probar el APK release en un celular, la firma de distribución y las capturas de pantalla. Detalle completo en [PROJECT_STATUS.md](PROJECT_STATUS.md).
+Proyecto en desarrollo activo. Compila y pasa los tests en CI, con Android Lint sin warnings en `app/src/`; falta una regresión en TVs Philips físicas sobre las últimas mejoras, probar el APK release en un celular, la firma de distribución y las capturas de pantalla.
 
 ## Historial
 
