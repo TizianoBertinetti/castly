@@ -732,6 +732,17 @@ object MediaStreamServer {
                 )
                 "403 pairing cerrado"
             }
+            WebReceiverEngine.PairResult.Locked -> {
+                writeWebJson(
+                    out, 429, "Too Many Requests",
+                    WebReceiverJson.objectOf(
+                        "ok" to false,
+                        "error" to "locked",
+                        "message" to "Demasiados intentos. Escaneá el QR o tocá «Nuevo código» en Castly."
+                    )
+                )
+                "429 pin bloqueado"
+            }
             WebReceiverEngine.PairResult.Cooldown -> {
                 writeWebJson(
                     out, 429, "Too Many Requests",

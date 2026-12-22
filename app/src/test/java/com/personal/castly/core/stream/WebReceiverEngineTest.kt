@@ -81,6 +81,47 @@ class WebReceiverEngineTest {
     }
 
     @Test
+    fun `la espera entre codigos crece y el PIN se bloquea hasta que el usuario genera otro`() {
+        val clock = AtomicLong(10_000L)
+        val engine = WebReceiverEngine { clock.get() }
+        engine.openPairing("192.168.0.10", 46000)
+        fun wrongPin() = if (engine.state.value.pairing?.pin == "0000") "9999" else "0000"
+
+        // Cuatro códigos quemados: 2 s, 4 s, 8 s y 16 s de espera
+        for (rotation in 0 until 4) {
+            repeat(WebReceiverEngine.MAX_PIN_ATTEMPTS) { engine.pairWithPin(wrongPin(), "192.168.0.20", null) }
+            val wait = WebReceiverEngine.ROTATE_COOLDOWN_MS shl rotation
+            clock.addAndGet(wait - 1L)
+            assertEquals(WebReceiverEngine.PairResult.Cooldown, engine.pairWithPin(wrongPin(), "192.168.0.20", null))
+            clock.addAndGet(1L)
+        }
+
+        repeat(4) { engine.pairWithPin(wrongPin(), "192.168.0.20", null) }
+        assertEquals(WebReceiverEngine.PairResult.Locked, engine.pairWithPin(wrongPin(), "192.168.0.20", null))
+        assertEquals("", engine.state.value.pairing?.pin)
+        // Ni esperando ni cambiando de IP se puede seguir probando
+        clock.addAndGet(3_600_000L)
+        assertEquals(WebReceiverEngine.PairResult.Locked, engine.pairWithPin("1234", "192.168.0.99", null))
+
+        val info = engine.openPairing("192.168.0.10", 46000)
+        assertTrue(engine.pairWithPin(info.pin, "192.168.0.20", null) is WebReceiverEngine.PairResult.Ok)
+    }
+
+    @Test
+    fun `con el PIN bloqueado el QR sigue vinculando`() {
+        val clock = AtomicLong(10_000L)
+        val engine = WebReceiverEngine { clock.get() }
+        engine.openPairing("192.168.0.10", 46000)
+        repeat(WebReceiverEngine.MAX_TOTAL_PIN_FAILURES) {
+            val wrong = if (engine.state.value.pairing?.pin == "0000") "9999" else "0000"
+            engine.pairWithPin(wrong, "192.168.0.20", null)
+            clock.addAndGet(60_000L)
+        }
+        val token = engine.state.value.pairing!!.qrUrl.substringAfterLast('/')
+        assertTrue(engine.pairWithToken(token, "192.168.0.20", null) is WebReceiverEngine.PairResult.Ok)
+    }
+
+    @Test
     fun `long poll despierta al instante reemplaza poll previo y reinicia telemetria en Load y Stop`() {
         val engine = WebReceiverEngine { 100_000L }
         val info = engine.openPairing("127.0.0.1", 46000)

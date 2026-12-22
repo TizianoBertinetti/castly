@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import com.personal.castly.core.adblocker.AdBlockEngine
 import com.personal.castly.core.stream.VideoThumbnailFetcher
+import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.data.favicons.FaviconStore
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
@@ -42,6 +43,7 @@ class CastlyApp : Application() {
         applicationScope.launch(Dispatchers.IO) {
             VideoThumbnailFetcher.cleanupOrphanTempFiles(applicationContext)
         }
+        applicationScope.launch(Dispatchers.IO) { UpdateChecker.check() }
 
 
         // Inicializamos el CastManager para tener acceso al contexto de aplicación

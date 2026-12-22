@@ -54,7 +54,7 @@ private data class OnboardingStep(
 private val steps = listOf(
     OnboardingStep(
         title = "Videos a tu Smart TV",
-        description = "Castly busca videos en páginas web y los manda a reproducir en tu TV por DLNA, directo y sin cables.",
+        description = "Castly busca videos en páginas web y los manda a reproducir en tu TV por DLNA o Chromecast, sin cables.",
         icon = Icons.Default.Tv
     ),
     OnboardingStep(

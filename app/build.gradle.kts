@@ -27,11 +27,60 @@ val buildId: String = run {
 }
 
 /**
- * Firma del release: keystore.properties en la raíz del proyecto (no se versiona), con storeFile,
- * storePassword, keyAlias y keyPassword. Sin ese archivo el release sale sin firmar, como antes.
+ * Firma del release, nunca versionada: las variables de entorno CASTLY_STORE_FILE,
+ * CASTLY_STORE_PASSWORD, CASTLY_KEY_ALIAS y CASTLY_KEY_PASSWORD (así firma la CI) o
+ * keystore.properties en la raíz (storeFile, storePassword, keyAlias, keyPassword). Si falta
+ * cualquiera de los cuatro datos, el release sale sin firmar.
  */
-val keystoreProps: Properties? = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f ->
-    Properties().apply { f.inputStream().use { load(it) } }
+val signingProps: Properties? = run {
+    val file = rootProject.file("keystore.properties")
+    val local = Properties().apply { if (file.exists()) file.inputStream().use { load(it) } }
+    val merged = Properties()
+    listOf(
+        "storeFile" to "CASTLY_STORE_FILE",
+        "storePassword" to "CASTLY_STORE_PASSWORD",
+        "keyAlias" to "CASTLY_KEY_ALIAS",
+        "keyPassword" to "CASTLY_KEY_PASSWORD"
+    ).forEach { (key, env) ->
+        (System.getenv(env)?.takeIf { it.isNotBlank() } ?: local.getProperty(key))
+            ?.let { merged.setProperty(key, it) }
+    }
+    merged.takeIf { it.size == 4 }
+}
+if (signingProps == null) {
+    logger.lifecycle("Castly: sin datos de firma, el APK release sale SIN FIRMAR (no se puede instalar).")
+}
+
+/** LICENSE, NOTICE y licenses/ de la raíz viajan dentro del APK (assets/licencias/) sin copias en el repo. */
+abstract class CopyLicensesTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val out = outputDir.get().asFile.resolve("licencias")
+        out.deleteRecursively()
+        out.mkdirs()
+        sources.files.forEach { file ->
+            val name = if (file.extension == "txt") file.name else "${file.name}.txt"
+            file.copyTo(out.resolve(name), overwrite = true)
+        }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val task = tasks.register<CopyLicensesTask>(
+            "copyLicenses${variant.name.replaceFirstChar { it.uppercase() }}"
+        ) {
+            sources.from(rootProject.file("LICENSE"), rootProject.file("NOTICE"), rootProject.fileTree("licenses"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(task, CopyLicensesTask::outputDir)
+    }
 }
 
 android {
@@ -43,6 +92,7 @@ android {
         applicationId = "com.personal.castly.publica"
         minSdk = 26
         targetSdk = 36
+        // Única fuente de la versión: la app, el informe, el empaquetado y el workflow leen de acá
         versionCode = 1
         versionName = "1.0.0"
 
@@ -57,19 +107,19 @@ android {
     }
 
     signingConfigs {
-        if (keystoreProps != null) {
+        if (signingProps != null) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storeFile = rootProject.file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
             }
         }
     }
 
     buildTypes {
         release {
-            if (keystoreProps != null) signingConfig = signingConfigs.getByName("release")
+            if (signingProps != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

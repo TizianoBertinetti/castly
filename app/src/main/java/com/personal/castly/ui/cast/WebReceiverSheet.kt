@@ -481,7 +481,8 @@ private fun PairingContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = pairing.pin.toCharArray().joinToString(" "),
+                            // Vacío = el PIN se bloqueó por demasiados intentos (el QR sigue andando)
+                            text = if (pairing.pin.isEmpty()) "Bloqueado" else pairing.pin.toCharArray().joinToString(" "),
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 2.sp

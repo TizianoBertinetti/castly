@@ -24,19 +24,24 @@ internal class CastReportStore(
     var current: CastReport? = null
         private set
 
+    /** Informe que el usuario borró mientras seguía en curso: la sesión lo usa, pero no se guarda ni se muestra. */
+    private var discarded: CastReport? = null
+
     /** Cierra el informe anterior (si seguía abierto) y abre uno nuevo para este envío. */
+    @Synchronized
     fun open(device: DiscoveredDevice, video: VideoUrl, clock: () -> Long = System::currentTimeMillis): CastReport {
         current?.let { prev -> if (prev.result == null) close(prev, CastReport.REPLACED) }
         return CastReport(device, video, clock).also { current = it }
     }
 
     /** Marca el resultado final, arma el texto y agenda su guardado atómico en cola FIFO de 1 hilo. */
+    @Synchronized
     fun close(report: CastReport, result: String): String? {
         val alreadyClosed = report.result != null
         report.finish(result)
         val dir = filesDirProvider() ?: return null
         val text = report.toText(phoneInfoProvider())
-        if (alreadyClosed) return text
+        if (alreadyClosed || report === discarded) return text
         writer.execute {
             runCatching { writeAtomically(dir, text) }
                 .onFailure { Log.w(TAG, "No se pudo guardar el informe: ${it.message}") }
@@ -47,8 +52,20 @@ internal class CastReportStore(
     /** Texto del informe en curso o del último guardado; null si nunca se registró ninguno o falta Context. */
     fun text(): String? {
         val dir = filesDirProvider() ?: return null
-        current?.let { return it.toText(phoneInfoProvider()) }
+        current?.takeIf { it !== discarded }?.let { return it.toText(phoneInfoProvider()) }
         return runCatching { File(dir, REPORT_FILE).readText() }.getOrNull()
+    }
+
+    /** Olvida el informe en memoria y borra el guardado, en la misma cola que las escrituras. */
+    @Synchronized
+    fun clear() {
+        discarded = current
+        val dir = filesDirProvider() ?: return
+        writer.execute {
+            dir.listFiles { _, name -> name.startsWith("ultimo_envio_al_tv.") }?.forEach { file ->
+                if (!file.delete()) Log.w(TAG, "No se pudo borrar ${file.name}")
+            }
+        }
     }
 
     internal fun flushForTest() {

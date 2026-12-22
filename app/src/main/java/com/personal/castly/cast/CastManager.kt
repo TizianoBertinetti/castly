@@ -468,6 +468,12 @@ object CastManager {
     /** El informe del cast en curso o del último (aunque la app se haya cerrado); null si nunca se casteó. */
     fun reportText(): String? = reportStore.text()
 
+    /** "Borrar datos de navegación": el informe lleva la página y el video. Cierra también el aviso de error que lo tiene. */
+    fun clearReport() {
+        engine.dismissFailure()
+        reportStore.clear()
+    }
+
     fun stop() = engine.stop()
 
     fun play() = engine.play()

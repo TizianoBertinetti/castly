@@ -86,6 +86,9 @@ object AppSettings {
     private const val KEY_WEB_SUB_SIZE = "web_sub_size"
     private const val KEY_WEB_SUB_COLOR = "web_sub_color"
     private const val KEY_WEB_SUB_BG = "web_sub_bg"
+    private const val KEY_CHECK_UPDATES = "check_updates"
+    private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
+    private const val KEY_LATEST_RELEASE = "latest_release_tag"
     private const val MAX_KNOWN_TVS = 5
 
     private lateinit var prefs: SharedPreferences
@@ -128,6 +131,10 @@ object AppSettings {
     /** Si el usuario ya completó o salteó el onboarding de primer uso. */
     val onboardingCompleted: StateFlow<Boolean> = _onboardingCompleted.asStateFlow()
 
+    private val _checkUpdates = MutableStateFlow(true)
+    /** Consultar en GitHub si hay una versión nueva. */
+    val checkUpdates: StateFlow<Boolean> = _checkUpdates.asStateFlow()
+
     fun init(context: Context) {
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _openBrowserOnStart.value = prefs.getBoolean(KEY_OPEN_BROWSER, false)
@@ -143,6 +150,25 @@ object AppSettings {
         _subtitlesEnabled.value = prefs.getBoolean(KEY_SUBTITLES, true)
         _castToLastTv.value = prefs.getBoolean(KEY_LAST_TV_DIRECT, true)
         _onboardingCompleted.value = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        _checkUpdates.value = prefs.getBoolean(KEY_CHECK_UPDATES, true)
+    }
+
+    fun setCheckUpdates(value: Boolean) {
+        _checkUpdates.value = value
+        if (::prefs.isInitialized) prefs.edit { putBoolean(KEY_CHECK_UPDATES, value) }
+    }
+
+    /** Cuándo respondió GitHub por última vez (0 = nunca) y qué release dijo que era la última. */
+    fun lastUpdateCheck(): Long = if (::prefs.isInitialized) prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L) else 0L
+
+    fun latestReleaseTag(): String? = if (::prefs.isInitialized) prefs.getString(KEY_LATEST_RELEASE, null) else null
+
+    fun saveUpdateCheck(atMs: Long, tag: String?) {
+        if (!::prefs.isInitialized) return
+        prefs.edit {
+            putLong(KEY_LAST_UPDATE_CHECK, atMs)
+            putString(KEY_LATEST_RELEASE, tag)
+        }
     }
 
     fun setSubtitlesEnabled(value: Boolean) {

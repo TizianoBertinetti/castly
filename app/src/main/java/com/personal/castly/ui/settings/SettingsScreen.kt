@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -90,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,6 +101,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.BuildConfig
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.adblocker.AdBlockEngine
+import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.settings.AppSettings
@@ -144,7 +149,11 @@ fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val checkUpdates by AppSettings.checkUpdates.collectAsStateWithLifecycle()
+    val newVersion by UpdateChecker.newVersion.collectAsStateWithLifecycle()
+
     var showEngineDialog by remember { mutableStateOf(false) }
+    var licenseTexts by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
@@ -317,10 +326,34 @@ fun SettingsScreen(
 
         SettingsGroup("Acerca de") {
             ClickRow(
-                title = "Castly ${appVersion(context)}",
-                subtitle = "Manda videos de páginas web al Smart TV por DLNA.\nVersión ${BuildConfig.BUILD_ID}",
+                title = "Castly ${BuildConfig.VERSION_NAME}",
+                subtitle = "Manda videos de páginas web al Smart TV por DLNA o Chromecast.\nCompilación ${BuildConfig.BUILD_ID}",
                 onClick = null,
                 leadingIcon = Icons.Default.Cast
+            )
+            newVersion?.let { tag ->
+                GroupDivider()
+                ClickRow(
+                    title = "Hay una versión nueva: ${tag.removePrefix("v")}",
+                    subtitle = "Tocá para ver la descarga en GitHub.",
+                    onClick = {
+                        val url = UpdateChecker.releaseUrl(tag)
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                            .onFailure { onOpenUrl(url) }
+                    },
+                    leadingIcon = Icons.Default.SystemUpdate
+                )
+            }
+            GroupDivider()
+            SwitchRow(
+                title = "Avisar versiones nuevas",
+                subtitle = "Una vez por día consulta en GitHub cuál es la última versión, sin mandar datos tuyos.",
+                checked = checkUpdates,
+                onCheckedChange = { enabled ->
+                    AppSettings.setCheckUpdates(enabled)
+                    scope.launch(Dispatchers.IO) { UpdateChecker.check() }
+                },
+                leadingIcon = Icons.Default.SystemUpdate
             )
             GroupDivider()
             ClickRow(
@@ -389,7 +422,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Borrar datos de navegación") },
-            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos y la cola de reproducción. Tus sitios guardados no se tocan.") },
+            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos, el informe del último envío y la cola de reproducción. Tus sitios guardados no se tocan.") },
             confirmButton = {
                 Button(onClick = {
                     clearBrowsingData(context)
@@ -451,15 +484,21 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    TextButton(onClick = {
+                        showLicensesDialog = false
+                        scope.launch { licenseTexts = withContext(Dispatchers.IO) { readLicenseTexts(context) } }
+                    }) { Text("Ver textos completos", color = Castly.colors.accentText) }
                     Text("Bibliotecas utilizadas", style = MaterialTheme.typography.titleMedium, color = Castly.colors.accentText)
                     Text(
                         "• AndroidX (Core, Activity, WebKit, Room) — Apache License 2.0\n" +
                         "• Jetpack Compose (UI, Material 3, Icons, Navigation, Lifecycle) — Apache License 2.0\n" +
-                        "• AndroidX Media3 (ExoPlayer) — Apache License 2.0\n" +
+                        "• AndroidX Media3 (ExoPlayer) y Guava — Apache License 2.0\n" +
                         "• ZXing Core (códigos QR) — Apache License 2.0\n" +
                         "• mpegts.js (receptor web) — Apache License 2.0\n" +
-                        "• KotlinX Coroutines — Apache License 2.0\n" +
-                        "• OkHttp (Square, Inc.) — Apache License 2.0",
+                        "• Kotlin, KotlinX Coroutines y Serialization — Apache License 2.0\n" +
+                        "• OkHttp y Okio (Square, Inc.) — Apache License 2.0\n" +
+                        "• es6-promise, events y webworkify-webpack (dentro de mpegts.js) — MIT\n" +
+                        "• Lista de sufijos públicos (dentro de OkHttp) — Mozilla Public License 2.0",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -467,6 +506,24 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(onClick = { showLicensesDialog = false }) { Text("Cerrar") }
+            }
+        )
+    }
+
+    licenseTexts?.let { texts ->
+        AlertDialog(
+            onDismissRequest = { licenseTexts = null },
+            title = { Text("Textos de licencia") },
+            text = {
+                // Por párrafos: el texto completo en un solo Text se mide entero de una
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(texts.split("\n\n")) { paragraph ->
+                        Text(paragraph, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { licenseTexts = null }) { Text("Cerrar") }
             }
         )
     }
@@ -810,13 +867,19 @@ private fun openBatteryOptimizationSettings(context: Context): Boolean {
     return runCatching { context.startActivity(batteryListIntent) }.isSuccess
 }
 
-private fun appVersion(context: Context): String =
-    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: ""
+private fun readLicenseTexts(context: Context): String = runCatching {
+    val dir = "licencias"
+    context.assets.list(dir).orEmpty().sorted().joinToString("\n\n") { name ->
+        val body = context.assets.open("$dir/$name").bufferedReader().use { it.readText() }
+        "──── ${name.removeSuffix(".txt")} ────\n\n${body.replace("\r\n", "\n").trim()}"
+    }
+}.getOrDefault("").ifEmpty { "No se pudieron leer los textos. Están en el repositorio del proyecto." }
 
-/** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView e historial de envíos. */
+/** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView, historial, cola e informe de envíos. */
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
     CastQueue.clear()
+    CastManager.clearReport()
     CookieManager.getInstance().apply {
         removeAllCookies(null)
         flush()

@@ -23,6 +23,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -329,6 +330,35 @@ class CastStreamPreparerTest {
 
         val reloaded = CastReportStore(filesDirProvider = { dir }, phoneInfoProvider = { emptyList() })
         assertEquals(lastClosed, reloaded.text())
+    }
+
+    @Test
+    fun `borrar datos de navegacion olvida el informe guardado y el que esta en curso`() {
+        val dir = tmp.newFolder("reports-clear")
+        val store = CastReportStore(filesDirProvider = { dir }, phoneInfoProvider = { emptyList() })
+        val video = VideoUrl("https://cdn.example.com/v.m3u8", StreamType.HLS, title = "Partido")
+        val saved = File(dir, CastReportStore.REPORT_FILE)
+
+        store.close(store.open(testDevice(), video) { 1_000L }, CastReport.STOPPED_BY_USER)
+        store.clear()
+        store.flushForTest()
+        assertFalse(saved.exists())
+        assertNull(store.text())
+
+        // Borrado con un envío en curso: la sesión sigue teniendo su informe, pero al cerrarlo no se guarda
+        val active = store.open(testDevice(), video) { 2_000L }
+        store.clear()
+        assertTrue(store.current === active)
+        assertNull(store.text())
+        store.close(active, CastReport.STOPPED_BY_USER)
+        store.flushForTest()
+        assertFalse(saved.exists())
+        assertNull(store.text())
+
+        // El envío siguiente se vuelve a guardar
+        store.close(store.open(testDevice(), video) { 3_000L }, CastReport.STOPPED_BY_USER)
+        store.flushForTest()
+        assertTrue(saved.isFile)
     }
 
     @Test

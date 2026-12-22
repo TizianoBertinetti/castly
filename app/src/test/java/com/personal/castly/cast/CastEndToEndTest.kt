@@ -164,7 +164,8 @@ class CastEndToEndTest {
 
     @Test
     fun slowPage() {
-        cdn.override = { p -> if (p.startsWith("ts/") && p.endsWith(".ts")) Thread.sleep(4_000); null }
+        // Con margen: la descarga arranca antes de que el TV pida, y esa ventaja no cuenta como espera
+        cdn.override = { p -> if (p.startsWith("ts/") && p.endsWith(".ts")) Thread.sleep(8_000); null }
         tv.onPlay = { uri -> watch(uri, limit = 300_000); tvError() }
         val report = cast("ts/index.m3u8")
         report.assertDiagnosis("La página mandaba el video muy lento")

@@ -23,6 +23,8 @@ class WebReceiverEngine(
             val newPin: String? = null
         ) : PairResult()
         data object Closed : PairResult()
+        /** Demasiados PIN errados en esta vinculación: solo queda el QR hasta generar un código nuevo. */
+        data object Locked : PairResult()
         data object Cooldown : PairResult()
     }
 
@@ -56,6 +58,8 @@ class WebReceiverEngine(
     private var activePairPin: String? = null
     private var failedPinAttempts = 0
     private var cooldownUntilMs = 0L
+    /** PIN errados desde que el usuario abrió la vinculación (la rotación del código no lo reinicia). */
+    private var totalPinFailures = 0
 
     private var paired: PairedSession? = null
     private var lastSeenMs = 0L
@@ -72,8 +76,7 @@ class WebReceiverEngine(
         serverStopped = false
         val info = generatePairingLocked(ip, port)
         isPairingOpen = true
-        failedPinAttempts = 0
-        cooldownUntilMs = 0L
+        resetPinLimitsLocked()
         publishStateLocked()
         info
     }
@@ -85,8 +88,7 @@ class WebReceiverEngine(
             pairingInfo = null
             activePairToken = null
             activePairPin = null
-            failedPinAttempts = 0
-            cooldownUntilMs = 0L
+            resetPinLimitsLocked()
             publishStateLocked()
             shouldNotifyIdle = !keepServerAliveLocked()
         }
@@ -128,16 +130,28 @@ class WebReceiverEngine(
     }
 
     fun pairWithPin(pin: String, remoteIp: String?, userAgent: String?): PairResult = synchronized(lock) {
-        if (!isPairingOpen || activePairPin == null) return@synchronized PairResult.Closed
+        if (!isPairingOpen) return@synchronized PairResult.Closed
+        if (totalPinFailures >= MAX_TOTAL_PIN_FAILURES) return@synchronized PairResult.Locked
+        if (activePairPin == null) return@synchronized PairResult.Closed
         val now = clock()
         if (now < cooldownUntilMs) return@synchronized PairResult.Cooldown
         val clean = pin.trim()
         if (clean.length != 4 || !constantTimeEquals(clean, activePairPin!!)) {
             failedPinAttempts++
+            totalPinFailures++
+            if (totalPinFailures >= MAX_TOTAL_PIN_FAILURES) {
+                // El QR (token largo) sigue sirviendo; el PIN queda fuera de juego
+                activePairPin = null
+                pairingInfo = pairingInfo?.copy(pin = "")
+                publishStateLocked()
+                return@synchronized PairResult.Locked
+            }
             if (failedPinAttempts >= MAX_PIN_ATTEMPTS) {
                 val current = pairingInfo
                 failedPinAttempts = 0
-                cooldownUntilMs = now + ROTATE_COOLDOWN_MS
+                // La espera se duplica con cada código quemado: 2 s, 4 s, 8 s, 16 s
+                val rotations = totalPinFailures / MAX_PIN_ATTEMPTS
+                cooldownUntilMs = now + (ROTATE_COOLDOWN_MS shl (rotations - 1))
                 val rotatedInfo = if (current != null) generatePairingLocked(current.ip, current.port) else null
                 publishStateLocked()
                 return@synchronized PairResult.Invalid(
@@ -396,8 +410,7 @@ class WebReceiverEngine(
             pairingInfo = null
             activePairToken = null
             activePairPin = null
-            failedPinAttempts = 0
-            cooldownUntilMs = 0L
+            resetPinLimitsLocked()
             paired = null
             telemetry = null
             commandQueue.clear()
@@ -439,8 +452,7 @@ class WebReceiverEngine(
         pairingInfo = null
         activePairToken = null
         activePairPin = null
-        failedPinAttempts = 0
-        cooldownUntilMs = 0L
+        resetPinLimitsLocked()
 
         paired = PairedSession(browser, clientToken)
         lastSeenMs = now
@@ -454,6 +466,12 @@ class WebReceiverEngine(
         publishStateLocked()
         lock.notifyAll()
         return PairResult.Ok(clientToken, browser.name)
+    }
+
+    private fun resetPinLimitsLocked() {
+        failedPinAttempts = 0
+        cooldownUntilMs = 0L
+        totalPinFailures = 0
     }
 
     private fun clearPairedLocked() {
@@ -502,6 +520,7 @@ class WebReceiverEngine(
         const val CLIENT_TIMEOUT_MS = 25_000L
         const val MAX_PIN_ATTEMPTS = 5
         const val ROTATE_COOLDOWN_MS = 2_000L
+        const val MAX_TOTAL_PIN_FAILURES = 25
         const val COMMAND_BUFFER_SIZE = 32
         private const val DISCONNECT_FLUSH_MS = 250L
         private const val PAIR_TOKEN_LENGTH = 12

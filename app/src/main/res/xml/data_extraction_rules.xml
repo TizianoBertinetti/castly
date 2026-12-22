@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+: el historial de envíos (qué se vio y desde qué páginas), informes de diagnóstico
-     y cachés locales no van a la copia en la nube ni pasan a otro teléfono. -->
+<!-- Android 12+: el historial de envíos (qué se vio y desde qué páginas), informes de diagnóstico,
+     cachés locales, ajustes (guardan los televisores conocidos) y sesiones del WebView no van a la copia en la nube ni pasan a otro teléfono. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="historial_de_envios.txt" />
@@ -9,6 +9,8 @@
         <exclude domain="file" path="adblock" />
         <exclude domain="file" path="iptv" />
         <exclude domain="file" path="favicons" />
+        <exclude domain="sharedpref" path="castly_settings.xml" />
+        <exclude domain="root" path="app_webview" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="historial_de_envios.txt" />
@@ -17,5 +19,7 @@
         <exclude domain="file" path="adblock" />
         <exclude domain="file" path="iptv" />
         <exclude domain="file" path="favicons" />
+        <exclude domain="sharedpref" path="castly_settings.xml" />
+        <exclude domain="root" path="app_webview" />
     </device-transfer>
 </data-extraction-rules>

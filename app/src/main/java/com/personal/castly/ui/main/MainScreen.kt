@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.cast.CastManager
+import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.cast.RemoteControlSheet
 import com.personal.castly.ui.components.MiniPlayer
@@ -61,6 +64,7 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
     var tab by rememberSaveable { mutableStateOf(MainTab.INICIO) }
     var showRemote by remember { mutableStateOf(false) }
     var showChangeTv by remember { mutableStateOf(false) }
+    val newVersion by UpdateChecker.newVersion.collectAsStateWithLifecycle()
     val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
     val castFailure by CastManager.failure.collectAsStateWithLifecycle()
     LaunchedEffect(castSession.isCasting) {
@@ -99,7 +103,16 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = { tab = item },
-                            icon = { Icon(item.icon, contentDescription = null) },
+                            icon = {
+                                // Aviso discreto de versión nueva: un punto sobre Ajustes
+                                if (item == MainTab.AJUSTES && newVersion != null) {
+                                    BadgedBox(badge = { Badge() }) {
+                                        Icon(item.icon, contentDescription = "Hay una versión nueva")
+                                    }
+                                } else {
+                                    Icon(item.icon, contentDescription = null)
+                                }
+                            },
                             label = { Text(item.label) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
