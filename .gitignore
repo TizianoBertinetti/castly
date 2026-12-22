@@ -40,3 +40,6 @@ backups/
 keystore.properties
 *.jks
 *.keystore
+
+# Paquetes de release armados en local
+dist/

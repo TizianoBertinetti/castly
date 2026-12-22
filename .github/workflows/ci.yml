@@ -50,6 +50,11 @@ jobs:
       - name: Compilar APK debug
         run: ./gradlew :app:assembleDebug
 
+      # El APK que recibe la gente va con R8: si las reglas rompen la compilación, que se vea acá.
+      # Sin secretos de firma sale sin firmar.
+      - name: Compilar APK release (R8)
+        run: ./gradlew :app:assembleRelease
+
       - name: Subir APK
         uses: actions/upload-artifact@v4
         # Si se llena la cuota de artefactos de la cuenta, la CI sigue en verde: lo que importa son los tests y el build

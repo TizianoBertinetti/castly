@@ -10,23 +10,40 @@ bajo la licencia MIT (véase el archivo `LICENSE` en la raíz del repositorio).
 
 2. Bibliotecas incluidas en la app
 ----------------------------------
-Las siguientes dependencias de tiempo de ejecución se utilizan bajo licencia
-Apache License 2.0:
+Las siguientes dependencias de tiempo de ejecución (incluidas sus dependencias
+transitivas) se utilizan bajo licencia Apache License 2.0; el texto completo está
+en `licenses/Apache-2.0.txt`:
 
-- AndroidX (`core-ktx`, `activity-compose`, `webkit`, `room-runtime`, `room-ktx`)
-  — Google LLC / The Android Open Source Project (Apache-2.0)
+- AndroidX (`core-ktx`, `activity-compose`, `webkit`, `room-runtime`, `room-ktx`,
+  `sqlite`, `media`, `recyclerview` y demás módulos `androidx.*`)
+  — Google LLC / The Android Open Source Project
 - Jetpack Compose (`ui`, `ui-graphics`, `ui-tooling-preview`, `material3`,
   `material-icons-extended`, `navigation-compose`, `lifecycle-viewmodel-compose`,
-  `lifecycle-runtime-compose`) — Google LLC / AOSP (Apache-2.0)
-- KotlinX Coroutines (`kotlinx-coroutines-android`) — JetBrains (Apache-2.0)
+  `lifecycle-runtime-compose`) — Google LLC / AOSP
 - AndroidX Media3 (`media3-exoplayer`, `media3-exoplayer-hls`, `media3-exoplayer-dash`,
-  `media3-datasource-okhttp`, `media3-ui`) — Google LLC / AOSP (Apache-2.0)
-- OkHttp (`com.squareup.okhttp3:okhttp`) — Square, Inc. (Apache-2.0)
-- ZXing Core (`com.google.zxing:core`), códigos QR del receptor web (Apache-2.0)
+  `media3-datasource-okhttp`, `media3-ui`) — Google LLC / AOSP
+- Kotlin (biblioteca estándar), KotlinX Coroutines, KotlinX Serialization y
+  JetBrains Annotations — JetBrains
+- OkHttp (`com.squareup.okhttp3:okhttp`) y Okio — Square, Inc.
+- Guava (`guava`, `failureaccess`), traída por Media3 — Google LLC
+- JSpecify (`org.jspecify:jspecify`)
+- ZXing Core (`com.google.zxing:core`), códigos QR del receptor web
 - mpegts.js (`app/src/main/assets/web_receiver/mpegts.js`), reproductor del
-  receptor web — https://github.com/xqq/mpegts.js (Apache-2.0)
+  receptor web — https://github.com/xqq/mpegts.js
 - Íconos vectoriales de notificación (`app/src/main/res/drawable/ic_notif_*.xml`,
-  `ic_stat_castly.xml`) derivados de Material Icons — Google LLC (Apache-2.0)
+  `ic_stat_castly.xml`) derivados de Material Icons — Google LLC
+
+Componentes con otra licencia:
+
+- Dentro de mpegts.js van `es6-promise`, `events` y `webworkify-webpack` (MIT):
+  `licenses/MIT-mpegts.txt`.
+- OkHttp incluye la lista de sufijos públicos (`publicsuffixes.gz`), compilada a
+  partir de The Public Suffix List (https://publicsuffix.org/list/public_suffix_list.dat),
+  bajo Mozilla Public License 2.0: `licenses/MPL-2.0.txt`.
+
+La lista de bloqueo HaGeZi Pro (https://github.com/hagezi/dns-blocklists) no se
+distribuye con la app: el celular la descarga de su repositorio, bajo la licencia
+que publica ese proyecto.
 
 3. Dependencias de prueba y herramientas auxiliares (`tools/`)
 --------------------------------------------------------------
