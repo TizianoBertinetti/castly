@@ -105,6 +105,7 @@ import com.personal.castly.core.adblocker.AdBlockEngine
 import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.history.SeriesChoices
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.data.settings.AppTheme
 import com.personal.castly.data.settings.SearchEngine
@@ -889,6 +890,7 @@ private fun readLicenseTexts(context: Context): String = runCatching {
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
     CastQueue.clear()
+    SeriesChoices.clear()
     CastManager.clearReport()
     CookieManager.getInstance().apply {
         removeAllCookies(null)

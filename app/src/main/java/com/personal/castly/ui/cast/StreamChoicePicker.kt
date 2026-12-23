@@ -71,7 +71,9 @@ fun StreamChoicePicker(
                 }
             }
         }
+        // Lo recordado de la serie viene solo con el nombre de la pista: se busca la de este capítulo
         val explicitUrl = choice.subtitleUrl
+            ?: options.subtitles.firstOrNull { choice.subtitles == true && it.label == choice.subtitleLabel }?.url
         val showSubtitlesRow = options.subtitles.isNotEmpty() || options.hasSpanishSubtitles ||
             explicitUrl != null || onPickLocalSubtitle != null
         val subsActive = choice.subtitles != false &&

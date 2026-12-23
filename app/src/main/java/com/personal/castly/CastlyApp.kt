@@ -8,6 +8,7 @@ import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.data.favicons.FaviconStore
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.history.SeriesChoices
 import com.personal.castly.data.iptv.IptvStore
 import com.personal.castly.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ class CastlyApp : Application() {
         AppSettings.init(this)
         CastHistory.init(this)
         CastQueue.init(this)
+        SeriesChoices.init(this)
         IptvStore.init(this)
         FaviconStore.init(this)
 

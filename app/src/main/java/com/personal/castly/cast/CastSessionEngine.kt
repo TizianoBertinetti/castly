@@ -87,10 +87,10 @@ internal interface CastEnvironment {
 
     suspend fun freshVideo(video: VideoUrl): VideoUrl?
 
-    fun savedChoiceFor(device: DiscoveredDevice?): StreamChoice
+    fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl): StreamChoice
     fun rememberTv(locationUrl: String)
-    fun setQualityFor(locationUrl: String, maxHeight: Int?)
-    fun setAudioKey(audioKey: String?)
+    /** Guarda lo elegido: la calidad para esa TV, el idioma de audio y todo junto para la serie del video. */
+    fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice)
     fun resumeAtFor(video: VideoUrl): Long?
     fun recordHistory(video: VideoUrl, title: String, deviceName: String, resetProgress: Boolean)
     fun updateHistoryProgress(pageUrl: String?, streamUrl: String, positionMs: Long, durationMs: Long)
@@ -606,7 +606,7 @@ internal class CastSessionEngine(
             lastTransportState = null
             bytesAtLastPoll = 0L
             title = video.title ?: DEFAULT_TITLE
-            effectiveChoice = choice ?: env.savedChoiceFor(device)
+            effectiveChoice = choice ?: env.savedChoiceFor(device, video)
             currentVideo = video
             currentChoice = effectiveChoice
             _choice.value = effectiveChoice
@@ -732,8 +732,7 @@ internal class CastSessionEngine(
     fun changeChoice(choice: StreamChoice) {
         val device = currentDevice ?: return
         if (choice == currentChoice && !(choice.maxHeight == null && autoCapHeight != null)) return
-        env.setQualityFor(device.locationUrl, choice.maxHeight)
-        env.setAudioKey(choice.audioKey)
+        env.rememberChoice(device, currentVideo, choice)
         currentChoice = choice
         _choice.value = choice
         autoCapHeight = null

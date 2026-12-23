@@ -130,7 +130,11 @@ fun CastDeviceSheet(
 
     // Banderas independientes: evitan sobrescribir preferencias guardadas de otro TV al abrir la hoja
     var options by remember { mutableStateOf(StreamOptions()) }
-    var choice by remember { mutableStateOf(CastManager.savedChoiceForLastTv()) }
+    // Con el título de la página se reconoce la serie y se recupera lo elegido en el capítulo anterior
+    val titledVideo = remember(videoUrl, pageTitle) {
+        videoUrl?.let { it.copy(title = pageTitle?.takeIf(String::isNotBlank) ?: it.title) }
+    }
+    var choice by remember { mutableStateOf(CastManager.savedChoiceForLastTv(titledVideo)) }
     var qualityTouched by remember { mutableStateOf(false) }
     var audioTouched by remember { mutableStateOf(false) }
     var subtitlesTouched by remember { mutableStateOf(false) }
@@ -141,17 +145,16 @@ fun CastDeviceSheet(
     }
 
     fun resolveChoiceFor(device: DiscoveredDevice): StreamChoice {
-        val saved = CastManager.savedChoiceFor(device)
+        val saved = CastManager.savedChoiceFor(device, titledVideo)
         val effective = StreamChoice(
             maxHeight = if (qualityTouched) choice.maxHeight else saved.maxHeight,
             audioKey = if (audioTouched) choice.audioKey else saved.audioKey,
-            subtitles = if (subtitlesTouched) choice.subtitles else null,
-            subtitleUrl = if (subtitlesTouched) choice.subtitleUrl else null,
-            subtitleLabel = if (subtitlesTouched) choice.subtitleLabel else null,
-            subtitleOffsetMs = if (subtitlesTouched) choice.subtitleOffsetMs else 0L
+            subtitles = if (subtitlesTouched) choice.subtitles else saved.subtitles,
+            subtitleUrl = if (subtitlesTouched) choice.subtitleUrl else saved.subtitleUrl,
+            subtitleLabel = if (subtitlesTouched) choice.subtitleLabel else saved.subtitleLabel,
+            subtitleOffsetMs = if (subtitlesTouched) choice.subtitleOffsetMs else saved.subtitleOffsetMs
         )
-        if (qualityTouched) AppSettings.setQualityFor(device.locationUrl, effective.maxHeight)
-        if (audioTouched) AppSettings.setAudioKey(effective.audioKey)
+        if (qualityTouched || audioTouched || subtitlesTouched) CastManager.rememberChoice(device, titledVideo, effective)
         return effective
     }
 
@@ -356,7 +359,7 @@ fun CastDeviceSheet(
                                         selected = selected,
                                         onClick = {
                                             if (!selected) {
-                                                choice = CastManager.savedChoiceForLastTv()
+                                                choice = CastManager.savedChoiceForLastTv(titledVideo)
                                                 qualityTouched = false
                                                 audioTouched = false
                                                 subtitlesTouched = false
@@ -431,7 +434,7 @@ fun CastDeviceSheet(
             }
 
             if (connectedWebDevice != null) {
-                val savedWeb = remember(connectedWebDevice.locationUrl) { CastManager.savedChoiceFor(connectedWebDevice) }
+                val savedWeb = remember(connectedWebDevice.locationUrl) { CastManager.savedChoiceFor(connectedWebDevice, titledVideo) }
                 ConnectedWebCard(
                     device = connectedWebDevice,
                     savedQuality = if (qualityTouched) null else savedWeb.maxHeight,
@@ -529,7 +532,7 @@ fun CastDeviceSheet(
                 sortedDevices.isNotEmpty() -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         sortedDevices.forEach { device ->
-                            val saved = remember(device.locationUrl) { CastManager.savedChoiceFor(device) }
+                            val saved = remember(device.locationUrl, titledVideo) { CastManager.savedChoiceFor(device, titledVideo) }
                             DeviceCard(
                                 device = device,
                                 lastUsed = device.locationUrl == lastLocation,

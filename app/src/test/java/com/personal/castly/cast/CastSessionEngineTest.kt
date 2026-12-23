@@ -105,6 +105,7 @@ class CastSessionEngineTest {
         val seekCalls = CopyOnWriteArrayList<Long>()
         val seekHlsCalls = CopyOnWriteArrayList<Double>()
         val prepareChoices = CopyOnWriteArrayList<Pair<StreamChoice, Int?>>()
+        val rememberedChoices = CopyOnWriteArrayList<Pair<String?, StreamChoice>>()
         val setVolumeCalls = CopyOnWriteArrayList<Int>()
         val setMuteCalls = CopyOnWriteArrayList<Boolean>()
         val queue = Collections.synchronizedList(mutableListOf<VideoUrl>())
@@ -240,10 +241,11 @@ class CastSessionEngineTest {
         ): Subtitles.Track? = null
         override suspend fun freshVideo(video: VideoUrl) = onFreshVideo(video)
 
-        override fun savedChoiceFor(device: DiscoveredDevice?) = savedChoice
+        override fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl) = savedChoice
         override fun rememberTv(locationUrl: String) { rememberedTvs += locationUrl }
-        override fun setQualityFor(locationUrl: String, maxHeight: Int?) {}
-        override fun setAudioKey(audioKey: String?) {}
+        override fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) {
+            rememberedChoices += video?.url to choice
+        }
         override fun resumeAtFor(video: VideoUrl) = resumeAtValue
         override fun recordHistory(video: VideoUrl, title: String, deviceName: String, resetProgress: Boolean) {
             recordedHistory += Triple(video, title, resetProgress)
@@ -826,6 +828,7 @@ class CastSessionEngineTest {
 
         engine.changeChoice(StreamChoice(maxHeight = 720))
         awaitUntil { env.castCalls.size == 2 }
+        assertEquals(listOf(StreamChoice(maxHeight = 720)), env.rememberedChoices.map { it.second })
     }
 
     @Test

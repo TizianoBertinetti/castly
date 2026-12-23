@@ -280,6 +280,18 @@ class CastStreamPreparerTest {
         assertEquals(listOf("https://cdn/hls-es.vtt"), backend.subtitleCalls)
         assertEquals("https://cdn/hls-es.vtt", forcedWithSpanishAudio?.source)
 
+        // Lo recordado de la serie llega solo con el nombre de la pista: se usa la de este capítulo
+        backend.subtitleCalls.clear()
+        val byName = preparer.loadSubtitles(
+            video = VideoUrl("https://cdn/m.m3u8", StreamType.HLS),
+            stream = hlsSession(subtitles = candidates, audioSpanish = false),
+            headers = emptyMap(),
+            choice = StreamChoice(subtitles = true, subtitleLabel = "English", subtitleOffsetMs = 500L),
+            subtitlesEnabledDefault = false
+        )
+        assertEquals(listOf("https://cdn/en.vtt"), backend.subtitleCalls)
+        assertEquals(500L, byName?.shiftMs)
+
         // Si cancelan antes o en medio, no descarga
         backend.subtitleCalls.clear()
         assertNull(

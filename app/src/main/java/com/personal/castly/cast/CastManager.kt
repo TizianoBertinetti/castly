@@ -28,6 +28,7 @@ import com.personal.castly.core.stream.WebSubtitleSize
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastHistoryEntry
 import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.history.SeriesChoices
 import com.personal.castly.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -324,18 +325,31 @@ object CastManager {
         engine.retryLastCast()
     }
 
-    /** Lo guardado para esa TV: su calidad y el último idioma de audio elegido. */
-    fun savedChoiceFor(device: DiscoveredDevice?): StreamChoice =
-        StreamChoice(maxHeight = AppSettings.qualityFor(device?.locationUrl), audioKey = AppSettings.audioKey())
+    /** Lo guardado para la serie de [video]; si no hay, la calidad de esa TV y el último idioma de audio. */
+    fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl? = null): StreamChoice =
+        savedChoice(device?.locationUrl, video)
+
+    private fun savedChoice(tvLocation: String?, video: VideoUrl?): StreamChoice {
+        val quality = AppSettings.qualityFor(tvLocation)
+        return SeriesChoices.choiceFor(video, tvLocation, quality)
+            ?: StreamChoice(maxHeight = quality, audioKey = AppSettings.audioKey())
+    }
+
+    /** Guarda lo que eligió el usuario para esa TV, y para los próximos capítulos de la misma serie. */
+    fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) {
+        AppSettings.setQualityFor(device.locationUrl, choice.maxHeight)
+        AppSettings.setAudioKey(choice.audioKey)
+        if (video != null) SeriesChoices.remember(video, device.locationUrl, choice)
+    }
 
     /** La calidad guardada para la última TV usada (para mostrar en la hoja antes de elegir TV). */
-    fun savedChoiceForLastTv(): StreamChoice {
+    fun savedChoiceForLastTv(video: VideoUrl? = null): StreamChoice {
         val location = if (lastUsedWasWebReceiver) {
             WebReceiverController.WEB_LOCATION_URL
         } else {
             AppSettings.knownTvLocations().firstOrNull()
         }
-        return StreamChoice(maxHeight = AppSettings.qualityFor(location), audioKey = AppSettings.audioKey())
+        return savedChoice(location, video)
     }
 
     /**
@@ -656,14 +670,14 @@ object CastManager {
 
         override suspend fun freshVideo(video: VideoUrl) = preparer.fresh(video, ::showMessage)
 
-        override fun savedChoiceFor(device: DiscoveredDevice?) = this@CastManager.savedChoiceFor(device)
+        override fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl) = this@CastManager.savedChoiceFor(device, video)
         override fun rememberTv(locationUrl: String) {
             if (!WebReceiverController.isWebReceiverLocation(locationUrl)) {
                 AppSettings.rememberTv(locationUrl)
             }
         }
-        override fun setQualityFor(locationUrl: String, maxHeight: Int?) = AppSettings.setQualityFor(locationUrl, maxHeight)
-        override fun setAudioKey(audioKey: String?) = AppSettings.setAudioKey(audioKey)
+        override fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) =
+            this@CastManager.rememberChoice(device, video, choice)
         override fun resumeAtFor(video: VideoUrl) = CastHistory.resumeAtFor(video)
         override fun recordHistory(video: VideoUrl, title: String, deviceName: String, resetProgress: Boolean) =
             CastHistory.record(video, title, deviceName, resetProgress = resetProgress)

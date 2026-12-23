@@ -15,6 +15,7 @@ import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.StreamStats
 import com.personal.castly.core.stream.SubtitleOption
 import com.personal.castly.core.stream.Subtitles
+import com.personal.castly.core.stream.toSubtitleOptions
 import com.personal.castly.core.stream.TrackLanguage
 import com.personal.castly.core.stream.UpstreamClient
 import com.personal.castly.core.stream.readableLanguageLabel
@@ -308,6 +309,13 @@ internal class CastStreamPreparer(
         }
         if (!(choice.subtitles ?: subtitlesEnabledDefault)) return null
         val hls = stream.hls
+        // La pista de siempre en esta serie: el archivo cambia en cada capítulo, el nombre no
+        val remembered = choice.subtitleLabel?.takeIf { choice.subtitles == true }?.let { label ->
+            (pageSubtitleOptions(video) + hls?.subtitles.orEmpty().toSubtitleOptions()).firstOrNull { it.label == label }
+        }
+        if (remembered != null) {
+            return loadSubtitles(video, stream, headers, choice.copy(subtitleUrl = remembered.url), subtitlesEnabledDefault, cancelled)
+        }
         val wantsAny = choice.subtitles == true || hls?.variant?.audioSpanish != true
         val hasSpanish = video.subtitles.any { it.preference >= 2 } || hls?.subtitles.orEmpty().any { it.preference >= 2 }
         val pageSubtitles = (if (wantsAny && !hasSpanish) identifySubtitles(video, headers, cancelled) else video).subtitles
