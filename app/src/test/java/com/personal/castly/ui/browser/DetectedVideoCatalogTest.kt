@@ -181,4 +181,18 @@ class DetectedVideoCatalogTest {
             )
         )
     }
+
+    @Test
+    fun `los pedazos de un DASH o de un playlist no se listan como videos`() {
+        val catalog = DetectedVideoCatalog()
+        fun video(path: String, type: StreamType) = VideoUrl("https://cdn.example/$path", type)
+        catalog.onDetected(video("a/v1/s1.mp4", StreamType.MP4), 0)
+        catalog.onDetected(video("otra/peli.mp4", StreamType.MP4), 1)
+        catalog.onDetected(video("a/m.mpd", StreamType.DASH), 2)
+        assertFalse(catalog.onDetected(video("a/v1/s2.mp4", StreamType.MP4), 3))
+        assertEquals(listOf("https://cdn.example/a/m.mpd", "https://cdn.example/otra/peli.mp4"), catalog.videos.map { it.url })
+        catalog.select("https://cdn.example/otra/peli.mp4")
+        assertTrue(catalog.removeAll(setOf("https://cdn.example/otra/peli.mp4", "https://cdn.example/x")))
+        assertEquals("https://cdn.example/a/m.mpd", catalog.active?.url)
+    }
 }

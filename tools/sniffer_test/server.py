@@ -18,6 +18,11 @@ ROUTES = {
     "/libs/hls/hls.min.js": ("text/javascript", b"var x;"),
     "/peli/init.mp4": ("video/mp4", b"x"),
     "/peli/seg-3-v1.mp4": ("video/mp4", b"x"),
+    "/cortado/m.m3u8": ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n"),
+    "/cortado/v.m3u8": ("text/plain", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a-init.mp4\"\n#EXTINF:4,\na-s1.mp4\n#EXT-X-ENDLIST\n"),
+    "/cortado/a-s1.mp4": ("video/mp4", b"x"),
+    "/lista.m3u": ("audio/x-mpegurl", b"#EXTM3U\n#EXTINF:-1,Canal 1\n/canal1.m3u8\n"),
+    "/canal1.m3u8": ("application/vnd.apple.mpegurl", M3U),
     "/pagina.html": ("text/html", b"<html>hola</html>"),
     # MP4 servido como .bin (el destino real de los /p.php?v=… de pelisserieshoy es MediaFire)
     "/pelicula.bin": ("video/mp4", b"\x00\x00\x00\x20ftypmp42" + b"\x00" * 1000),

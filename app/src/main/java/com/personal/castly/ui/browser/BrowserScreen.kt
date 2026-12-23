@@ -386,6 +386,7 @@ fun BrowserScreen(
                 onAudioOnly = { url -> viewModel.onAudioOnly(tabId, url) },
                 onSubtitleDetected = { track -> viewModel.onSubtitleDetected(tabId, track) },
                 onSubtitleDiscarded = { url -> viewModel.onSubtitleDiscarded(tabId, url) },
+                onPlaylistParts = { urls -> viewModel.onPlaylistParts(tabId, urls) },
                 onUnsupportedPlayer = { viewModel.onUnsupportedPlayer(tabId) },
                 onRenderGone = { lastUrl ->
                     destroyed.set(true)

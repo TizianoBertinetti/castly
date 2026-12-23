@@ -46,6 +46,16 @@ internal class DetectedVideoCatalog {
             return true
         }
 
+        // Los .mp4 en la carpeta de un DASH son sus pedazos: el manifiesto los nombra con una plantilla
+        if (videoUrl.type == StreamType.MP4 && entries.any { it.video.type == StreamType.DASH && isInsideFolderOf(it.video.url, videoUrl.url) }) {
+            return false
+        }
+        if (videoUrl.type == StreamType.DASH) {
+            val pieces = entries.map { it.video }.filter { it.type == StreamType.MP4 && isInsideFolderOf(videoUrl.url, it.url) }.map { it.url }.toSet()
+            entries.removeAll { it.video.url in pieces }
+            if (selectedUrl in pieces) selectedUrl = videoUrl.url
+        }
+
         if (videoUrl.type == StreamType.HLS) {
             // Si ya hay un master en la misma carpeta (o carpeta padre), cualquier variante posterior
             // (p. ej. cambio adaptativo de calidad pasados 8 s) pertenece al mismo stream y no se duplica.
@@ -109,6 +119,12 @@ internal class DetectedVideoCatalog {
         removed
     }
 
+    fun removeAll(urls: Set<String>): Boolean = synchronized(lock) {
+        val removed = entries.removeAll { it.video.url in urls }
+        if (selectedUrl in urls) selectedUrl = null
+        removed
+    }
+
     fun clear() = synchronized(lock) {
         entries.clear()
         selectedUrl = null
@@ -143,7 +159,11 @@ internal class DetectedVideoCatalog {
 
         internal fun isSubvariantOfMaster(masterUrl: String, candidateUrl: String): Boolean {
             if (!looksLikeMasterPlaylist(masterUrl) || looksLikeMasterPlaylist(candidateUrl)) return false
-            val m = hostAndParentDir(masterUrl) ?: return false
+            return isInsideFolderOf(masterUrl, candidateUrl)
+        }
+
+        private fun isInsideFolderOf(manifestUrl: String, candidateUrl: String): Boolean {
+            val m = hostAndParentDir(manifestUrl) ?: return false
             val c = hostAndParentDir(candidateUrl) ?: return false
             if (m.first != c.first) return false
             val masterDir = m.second

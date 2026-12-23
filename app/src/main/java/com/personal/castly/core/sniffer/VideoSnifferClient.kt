@@ -44,6 +44,8 @@ class VideoSnifferClient(
     private val onSubtitleDetected: (SubtitleTrack) -> Unit = {},
     /** El .vtt que se había tomado como subtítulos trae las miniaturas de la barra. */
     private val onSubtitleDiscarded: (String) -> Unit = {},
+    /** Calidades y pedazos que nombra un playlist: son parte de un video, no otros. */
+    private val onPlaylistParts: (Set<String>) -> Unit = {},
     /** El player trae el video de una forma que no se puede mandar (p.ej. un WebSocket sin MPEG-TS). */
     private val onUnsupportedPlayer: () -> Unit = {},
     /** El proceso de render del WebView se cayó (C-7): la pantalla arma uno nuevo en la URL que se pasa. */
@@ -70,6 +72,9 @@ class VideoSnifferClient(
     /** URLs que la página usa en un <audio> (música de fondo): aunque terminen en .mp4 no son video. */
     private val audioSources: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /** Lo que nombran los playlists que leyó la página (ver [AndroidBridge.onPlaylistParts]). */
+    private val playlistParts: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     companion object {
         private const val TAG = "VideoSnifferClient"
 
@@ -88,6 +93,7 @@ class VideoSnifferClient(
         private val SUBTITLE_EXTENSIONS = listOf(".vtt", ".webvtt", ".srt", ".ass", ".ssa", ".ttml", ".dfxp")
 
         private const val MAX_AUDIO_SOURCES = 200
+        private const val MAX_PLAYLIST_PARTS = 20_000
 
 
         /** Caché global en memoria para scripts JS */
@@ -274,6 +280,15 @@ class VideoSnifferClient(
             onSubtitleDetected(SubtitleTrack(url, language?.ifBlank { null }, label?.ifBlank { null }))
         }
 
+        /** Direcciones, una por renglón, que nombra un playlist HLS: ninguna es un video aparte. */
+        @JavascriptInterface
+        fun onPlaylistParts(urls: String, sourceFrame: String?) {
+            val parts = urls.lineSequence().filter { it.isNotBlank() }.toSet()
+            if (playlistParts.size + parts.size > MAX_PLAYLIST_PARTS) playlistParts.clear()
+            playlistParts += parts
+            this@VideoSnifferClient.onPlaylistParts.invoke(parts)
+        }
+
         @JavascriptInterface
         fun onSubtitleDiscarded(url: String) {
             RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, note = "miniaturas de la barra, no son subtítulos"))
@@ -410,7 +425,7 @@ class VideoSnifferClient(
         // ── Capa 2: Detección pasiva de video ──────────────────────────────
         val isAudio = url in audioSources
         val isPublic = isPublicMediaUrl(url)
-        val isVideoRequest = request.method.equals("GET", ignoreCase = true) && !isAudio && isVideoUrl(url) && isPublic
+        val isVideoRequest = request.method.equals("GET", ignoreCase = true) && !isAudio && url !in playlistParts && isVideoUrl(url) && isPublic
         RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, source, detected = isVideoRequest, note = "audio de la página".takeIf { isAudio }))
 
         if (isVideoRequest) {
@@ -429,7 +444,7 @@ class VideoSnifferClient(
             )
             onVideoDetected(videoUrl)
             // NO bloqueamos la petición — el player del sitio necesita cargar el video
-        } else if (request.method.equals("GET", ignoreCase = true) && isSubtitleUrl(url) && isPublic) {
+        } else if (request.method.equals("GET", ignoreCase = true) && url !in playlistParts && isSubtitleUrl(url) && isPublic) {
             onSubtitleDetected(SubtitleTrack(url))
         }
 

@@ -7,6 +7,7 @@ window.AndroidBridge = {
   onMediaSource: (u, f) => __calls.push(["media", u]),
   onAudioSource: (u, f) => __calls.push(["audio", u]),
   onSubtitleSource: (u, l, n) => __calls.push(["sub", u + " " + l + " " + n]),
+  onPlaylistParts: (u) => __calls.push(["partes", u.split("\n").join(" ")]),
   onSubtitleDiscarded: (u) => __calls.push(["miniaturas", u]),
   onInlinePlaylist: (t, f, r) => { const id = "https://inline/" + t.length; __calls.push([r ? "memoria" : "memoria-hijo", id + " " + (t.match(/https:[^\s"]+/g) || []).join(",")]); return id; },
 };
@@ -39,6 +40,10 @@ function xhr(url, type) {
   await fetch("/tracks.json");
   // Falsos positivos: la librería del player y los pedazos de un MP4
   await fetch("/libs/hls/hls.min.js"); await fetch("/peli/init.mp4"); await fetch("/peli/seg-3-v1.mp4");
+  // Un HLS cortado en .mp4: ni las calidades ni los pedazos son otros videos
+  await xhr("/cortado/m.m3u8"); await fetch("/cortado/v.m3u8"); await fetch("/cortado/a-s1.mp4");
+  // Una lista de canales: cada renglón sí es otro video
+  await fetch("/lista.m3u"); await fetch("/canal1.m3u8");
   // Playlist armado en memoria: un master con sus hijos en blob:
   const ts = n => "#EXTM3U\n#EXTINF:4,\nhttps://cdn.example.com/" + n + ".ts\n#EXT-X-ENDLIST\n";
   const child = URL.createObjectURL(new Blob([ts("a")]));

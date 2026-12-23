@@ -302,6 +302,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { tabManager.tab(tabId)?.pageSubtitles?.remove(url) }
     }
 
+    /** Un pedido de red puede haber llegado antes que el playlist que lo nombra: se saca de la lista. */
+    fun onPlaylistParts(tabId: String, urls: Set<String>) {
+        viewModelScope.launch {
+            val tab = tabManager.tab(tabId) ?: return@launch
+            tab.pageSubtitles.keys.removeAll(urls)
+            if (tab.catalog.removeAll(urls)) syncTabState(tabId)
+        }
+    }
+
     fun onVideoDetected(tabId: String, videoUrl: VideoUrl, tabUserAgent: String? = null) {
         if (isSegmentOrAuxiliary(videoUrl.url)) return
 

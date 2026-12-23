@@ -27,6 +27,7 @@
  * AndroidBridge.onSubtitleSource(url, lang, label) para los subtítulos de un <track>, de la
  *   configuración del player o reconocidos por contenido,
  * AndroidBridge.onSubtitleDiscarded(url) para un .vtt que resultó ser de miniaturas,
+ * AndroidBridge.onPlaylistParts(urls) con las calidades y los pedazos que nombra un playlist,
  * AndroidBridge.onInlinePlaylist(text, frameUrl, report) para un playlist HLS armado en memoria,
  * AndroidBridge.onWebSocketStream(url, frameUrl) para un WebSocket que trae MPEG-TS,
  * AndroidBridge.onWebSocketData(url, base64) con sus datos cuando isRelaying(url) y
@@ -120,7 +121,7 @@
         url = urlOf(url);
         if (!isVideoUrl(url)) return;
         const absolute = toAbsolute(url);
-        if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
+        if (!absolute || !absolute.startsWith('http') || reported.has(absolute) || parts.has(absolute)) return;
         reported.add(absolute);
         bridge('onVideoDetected', absolute);
     }
@@ -174,10 +175,48 @@
 
     function reportHlsResponse(url) {
         const absolute = toAbsolute(urlOf(url));
-        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute) || hlsReported.has(absolute)) return;
+        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute) || hlsReported.has(absolute) || parts.has(absolute)) return;
         hlsReported.add(absolute);
         reported.add(absolute);
         bridge('onHlsDetected', absolute);
+    }
+
+    // Lo que nombra un playlist (calidades, audios, pedazos .mp4 o .vtt) es parte del mismo video. Sin
+    // esto, un HLS cortado en .mp4 aparecía como una docena de videos.
+    const MAX_PARTS = 6000;
+    const parts = new Set();
+    const partsRead = new Set();
+
+    function reportPlaylistParts(url, text) {
+        // Una lista de canales también empieza con #EXTM3U, pero ahí cada renglón es otro video
+        if (text.indexOf('#EXT-X-TARGETDURATION') < 0 && text.indexOf('#EXT-X-STREAM-INF') < 0) return;
+        const base = isInMemory(url) ? undefined : toAbsolute(urlOf(url));
+        const live = text.indexOf('#EXT-X-STREAM-INF') < 0 && text.indexOf('#EXT-X-ENDLIST') < 0;
+        if (!live && partsRead.has(base)) return;
+        if (!live && base) partsRead.add(base);
+        const found = [];
+        function add(ref) {
+            if (parts.size >= MAX_PARTS || isInMemory(ref)) return;
+            let absolute;
+            try { absolute = new URL(ref, base).href; } catch (e) { return; }
+            if (!absolute.startsWith('http') || absolute === base || parts.has(absolute)) return;
+            parts.add(absolute);
+            found.push(absolute);
+        }
+        text.split(/\r?\n/).forEach(function(raw) {
+            const line = raw.trim();
+            if (!line) return;
+            if (line.charAt(0) !== '#') { add(line); return; }
+            const uri = /^#EXT-X-(MEDIA|MAP|I-FRAME-STREAM-INF|PART|PRELOAD-HINT)\b/.test(line) && line.match(/URI="([^"]+)"/);
+            if (uri) add(uri[1]);
+        });
+        if (found.length) bridge('onPlaylistParts', found.join('\n'));
+    }
+
+    function reportHlsText(url, text) {
+        if (!startsWithM3u(text)) return;
+        reportPlaylistParts(url, text);
+        reportHlsResponse(url);
     }
 
     function reportDashResponse(url) {
@@ -220,6 +259,7 @@
         // Un vivo lo va rearmando la página: guardado quedaría congelado
         if (text.indexOf('#EXT-X-STREAM-INF') < 0 && text.indexOf('#EXT-X-ENDLIST') < 0) return;
         inlineSeen.add(text);
+        reportPlaylistParts(url, text);
         // Un master que nombra otros playlists en memoria: primero se guardan esos
         const children = Array.from(new Set(text.match(/blob:[^"\s]+/g) || []));
         if (!children.length) {
@@ -286,7 +326,7 @@
     function reportVttResponse(url, text) {
         if (typeof text !== 'string' || !/^\uFEFF?\s*WEBVTT/.test(text.slice(0, 64))) return false;
         const absolute = toAbsolute(urlOf(url));
-        if (!absolute || !absolute.startsWith('http')) return true;
+        if (!absolute || !absolute.startsWith('http') || parts.has(absolute)) return true;
         if (/#xywh=|\.(jpe?g|png|webp)\s*(\n|$)/i.test(text.slice(0, 2000))) {
             // Las miniaturas de la barra también vienen en WebVTT
             bridge('onSubtitleDiscarded', absolute);
@@ -436,7 +476,9 @@
         }
         const contentType = (response.headers.get('content-type') || '').toLowerCase();
         if (contentType.includes('mpegurl')) {
-            reportHlsResponse(url);
+            response.clone().text().then(function(text) {
+                if (startsWithM3u(text)) reportHlsText(url, text); else reportHlsResponse(url);
+            }).catch(function() { reportHlsResponse(url); });
             return;
         }
         if (contentType.includes('dash+xml')) {
@@ -450,21 +492,26 @@
         if ((contentType.includes('json') || contentType.includes('xml') || contentType.includes('text/plain') || contentType.includes('vtt')) && (Number.isNaN(length) || length < MAX_INSPECT_BYTES)) {
             // Puede ser un playlist/MPD con Content-Type de texto/xml o un JSON con la URL del video
             readCappedText(response.clone(), MAX_INSPECT_BYTES).then(function(text) {
-                if (startsWithM3u(text)) reportHlsResponse(url);
+                if (startsWithM3u(text)) reportHlsText(url, text);
                 else if (startsWithMpd(text)) reportDashResponse(url);
                 else if (!reportVttResponse(url, text)) reportUrlsInText(text);
             }).catch(function() {});
             return;
         }
         // Cualquier otra cosa (octet-stream, image/png, text/css...): mirar solo los primeros bytes
+        const whole = response.clone();
         const reader = response.clone().body.getReader();
         reader.read().then(function(chunk) {
             if (chunk && chunk.value) {
                 const slice = chunk.value.buffer.slice(
                     chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 512)
                 );
-                if (bytesStartWithM3u(slice)) reportHlsResponse(url);
-                else if (bytesStartWithMpd(slice)) reportDashResponse(url);
+                if (bytesStartWithM3u(slice)) {
+                    whole.text().then(function(text) { reportHlsText(url, text); }).catch(function() { reportHlsResponse(url); });
+                    return reader.cancel();
+                }
+                whole.body.cancel().catch(function() {});
+                if (bytesStartWithMpd(slice)) reportDashResponse(url);
                 else reportVttResponse(url, new TextDecoder().decode(slice));
             }
             reader.cancel().catch(function() {});
@@ -486,14 +533,18 @@
                 }
                 return;
             }
-            if (contentType.includes('mpegurl')) {
+            const body = this.responseType === '' || this.responseType === 'text' ? this.responseText
+                : this.responseType === 'arraybuffer' && this.response && bytesStartWithM3u(this.response) ? new TextDecoder().decode(this.response)
+                : null;
+            if (startsWithM3u(body)) {
+                reportHlsText(finalUrl, body);
+            } else if (contentType.includes('mpegurl')) {
                 reportHlsResponse(finalUrl);
             } else if (contentType.includes('dash+xml')) {
                 reportDashResponse(finalUrl);
             } else if (this.responseType === '' || this.responseType === 'text') {
                 const text = this.responseText;
-                if (startsWithM3u(text)) reportHlsResponse(finalUrl);
-                else if (startsWithMpd(text)) reportDashResponse(finalUrl);
+                if (startsWithMpd(text)) reportDashResponse(finalUrl);
                 else if (!reportVttResponse(finalUrl, text) && !isSurelyMedia(contentType)) reportUrlsInText(text);
             } else if (this.responseType === 'json' && this.response && !isSurelyMedia(contentType)) {
                 reportUrlsInText(JSON.stringify(this.response));
@@ -502,8 +553,7 @@
                     reportDashResponse(finalUrl);
                 }
             } else if (this.responseType === 'arraybuffer' && this.response && !isSurelyMedia(contentType)) {
-                if (bytesStartWithM3u(this.response)) reportHlsResponse(finalUrl);
-                else if (bytesStartWithMpd(this.response)) reportDashResponse(finalUrl);
+                if (bytesStartWithMpd(this.response)) reportDashResponse(finalUrl);
                 else if (this.response.byteLength < MAX_INSPECT_BYTES) reportVttResponse(finalUrl, new TextDecoder().decode(this.response));
             }
         } catch (e) {}
