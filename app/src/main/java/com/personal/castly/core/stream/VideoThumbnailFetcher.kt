@@ -170,6 +170,7 @@ object VideoThumbnailFetcher {
         headers: Map<String, String>
     ): VideoPreviewMeta {
         val client = UpstreamClient(
+            publicOnly = true,
             cookieProvider = { url -> runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull() }
         )
         val firstText = client.fetchText(video.url, headers)

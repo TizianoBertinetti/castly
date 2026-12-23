@@ -561,7 +561,7 @@ private fun buildPreviewPlayer(appContext: Context, video: VideoUrl): ExoPlayer 
         }
     }
     val resolvedUa = userAgent ?: BrowserIdentity.userAgent(appContext)
-    val baseClient = UpstreamClient.sharedOkHttpClient()
+    val baseClient = UpstreamClient.publicOnlyOkHttpClient()
     val callFactory = Call.Factory { request ->
         val builder = request.newBuilder()
         val urlStr = request.url.toString()

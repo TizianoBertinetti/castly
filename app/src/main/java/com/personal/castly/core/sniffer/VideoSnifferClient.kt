@@ -171,21 +171,7 @@ class VideoSnifferClient(
                 if ('%' in host) return false
                 // Literales IPv6 se validan sin DNS vía InetAddress.getByName
                 val addr = runCatching { java.net.InetAddress.getByName("[$host]") }.getOrNull() ?: return false
-                if (addr is java.net.Inet4Address) return false
-                if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-                    addr.isSiteLocalAddress || addr.isMulticastAddress
-                ) return false
-                val bytes = addr.address
-                if (bytes.size == 16) {
-                    if ((bytes[0].toInt() and 0xFE) == 0xFC) return false // ULA fc00::/7
-                    val prefixZero = (0..9).all { bytes[it] == 0.toByte() }
-                    if (prefixZero && bytes[10] == 0.toByte() && bytes[11] == 0.toByte()) return false
-                    val isNat64 = bytes[0] == 0x00.toByte() && bytes[1] == 0x64.toByte() &&
-                        bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
-                        (4..11).all { bytes[it] == 0.toByte() }
-                    if (isNat64 && isPrivateOrSpecialV4(bytes.copyOfRange(12, 16))) return false
-                }
-                return true
+                return addr !is java.net.Inet4Address && isPublicAddress(addr)
             }
             val labels = host.split('.')
             val numericLabel = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
@@ -200,6 +186,21 @@ class VideoSnifferClient(
                 return !isPrivateOrSpecialV4(octets)
             }
             return true
+        }
+
+        /** La misma regla para una dirección ya resuelta: así tampoco se llega a la red local por DNS o redirección. */
+        internal fun isPublicAddress(addr: java.net.InetAddress): Boolean {
+            val bytes = addr.address
+            if (bytes.size == 4) return !isPrivateOrSpecialV4(bytes)
+            if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress || addr.isMulticastAddress
+            ) return false
+            if ((bytes[0].toInt() and 0xFE) == 0xFC) return false // ULA fc00::/7
+            if ((0..11).all { bytes[it] == 0.toByte() }) return false
+            val isNat64 = bytes[0] == 0x00.toByte() && bytes[1] == 0x64.toByte() &&
+                bytes[2] == 0xFF.toByte() && bytes[3] == 0x9B.toByte() &&
+                (4..11).all { bytes[it] == 0.toByte() }
+            return !(isNat64 && isPrivateOrSpecialV4(bytes.copyOfRange(12, 16)))
         }
 
         private fun isPrivateOrSpecialV4(bytes: ByteArray): Boolean {

@@ -185,7 +185,7 @@ object CastManager {
     /** Abre el servidor HTTP local y genera un QR + PIN de 4 dígitos para vincular un navegador en la LAN. */
     fun openWebReceiverPairing(): PairingInfo? {
         if (appContext == null || LanNetwork.current() == null) return null
-        val port = MediaStreamServer.start(UpstreamClient { url -> CookieManager.getInstance().getCookie(url) })
+        val port = MediaStreamServer.start(UpstreamClient(publicOnly = true) { url -> CookieManager.getInstance().getCookie(url) })
         val ip = MediaStreamServer.localIpAddress() ?: run {
             if (!engine.sessionState.value.isCasting && !WebReceiverHub.keepServerAlive()) {
                 MediaStreamServer.stop()
@@ -360,7 +360,7 @@ object CastManager {
         val context = appContext ?: return "Sin contexto de aplicación"
         val ua = BrowserIdentity.userAgent(context)
         val headers = preparer.upstreamHeaders(ua, video)
-        val client = UpstreamClient { url -> CookieManager.getInstance().getCookie(url) }
+        val client = UpstreamClient(publicOnly = true) { url -> CookieManager.getInstance().getCookie(url) }
         return try {
             var sizeBytes: Long? = null
             if (video.split == null) {
@@ -599,7 +599,7 @@ object CastManager {
 
         override fun ensureStreamServer(onPhoneNetworkDrop: () -> Unit, onPageRelay: () -> Unit) {
             val context = appContext ?: return
-            MediaStreamServer.start(UpstreamClient { url -> CookieManager.getInstance().getCookie(url) })
+            MediaStreamServer.start(UpstreamClient(publicOnly = true) { url -> CookieManager.getInstance().getCookie(url) })
             MediaStreamServer.onPhoneNetworkDrop = onPhoneNetworkDrop
             MediaStreamServer.onPageRelay = onPageRelay
             // El servicio mantiene vivo el proceso con la pantalla apagada y muestra los controles.

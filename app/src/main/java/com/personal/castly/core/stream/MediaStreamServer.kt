@@ -1300,7 +1300,7 @@ object MediaStreamServer {
         response.use { resp ->
             val body = resp.body
             if (!resp.isSuccessful || body == null) {
-                Log.e(TAG, "Upstream respondio ${resp.code} para ${session.sourceUrl}")
+                Log.e(TAG, "Upstream respondió ${resp.code} (${UpstreamClient.hostOf(session.sourceUrl)})")
                 session.stats.sourceEnded("La página respondió HTTP ${resp.code} al pedir el video")
                 writeHead(out, 502, "Bad Gateway", mapOf("Content-Length" to "0"))
                 return "502, la página respondió HTTP ${resp.code}"

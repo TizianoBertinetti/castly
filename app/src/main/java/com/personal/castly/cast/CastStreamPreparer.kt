@@ -43,7 +43,7 @@ internal class DefaultStreamBackend(
     private val localFileOpener: (String) -> LocalMediaSource? = { null }
 ) : StreamBackend {
     override fun options(url: String, headers: Map<String, String>): StreamOptions =
-        HlsStreamer(UpstreamClient(cookieProvider())).options(url, headers)
+        HlsStreamer(UpstreamClient(cookieProvider = cookieProvider())).options(url, headers)
 
     override fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats): MediaStreamServer.Session =
         MediaStreamServer.prepareSplit(split, headers, stats)
