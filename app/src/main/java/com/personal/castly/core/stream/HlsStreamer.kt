@@ -2,6 +2,14 @@ package com.personal.castly.core.stream
 
 import android.util.Log
 import com.personal.castly.core.sniffer.SplitStreams
+import com.personal.castly.core.stream.convert.AndroidConverters
+import com.personal.castly.core.stream.convert.Conversion
+import com.personal.castly.core.stream.convert.ConversionException
+import com.personal.castly.core.stream.convert.ConvertMode
+import com.personal.castly.core.stream.convert.ConverterFactory
+import com.personal.castly.core.stream.convert.ConvertibleFile
+import com.personal.castly.core.stream.convert.CueFinder
+import com.personal.castly.core.stream.convert.SampleConverter
 import com.personal.castly.core.stream.remux.AudioFeed
 import com.personal.castly.core.stream.remux.Fmp4Demuxer
 import com.personal.castly.core.stream.remux.Remuxer
@@ -49,7 +57,9 @@ import javax.crypto.spec.SecretKeySpec
  * bajar antes de avisarle al TV ([warmUp]) y quedan en un [SegmentCache] que comparten todas las
  * conexiones del stream, así cada reintento recibe al instante lo que ya se descargó.
  */
-class HlsStreamer(private val upstream: UpstreamClient) {
+class HlsStreamer internal constructor(private val upstream: UpstreamClient, private val converters: ConverterFactory) {
+
+    constructor(upstream: UpstreamClient) : this(upstream, AndroidConverters)
 
     data class Prepared(
         val mediaPlaylistUrl: String,
@@ -66,7 +76,9 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         /** Init del video fMP4, ya bajado al preparar. */
         val videoInit: ByteArray? = null,
         /** Recarga personalizada para vivos no HLS (p.ej. MPEG-DASH `dynamic`). */
-        val reloadPlaylist: (() -> HlsMediaPlaylist?)? = null
+        val reloadPlaylist: (() -> HlsMediaPlaylist?)? = null,
+        /** Qué convierte el celular mientras lo manda. */
+        val conversion: Conversion = Conversion.NONE
     ) {
         /** Lo que recibe el TV es MPEG-TS (si no, MP4 fragmentado). */
         val outputsTs: Boolean get() = remux || !playlist.isFragmentedMp4
@@ -251,7 +263,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         }
         if (!first.body.trimStart().startsWith("#EXTM3U")) throw IOException("La URL no devolvio un playlist HLS")
         if (!HlsPlaylist.isMaster(first.body)) {
-            return withRemux(Prepared(sourceUrl, checkSupported(HlsPlaylist.parseMedia(first.body, first.finalUrl)), null), headers)
+            return withRemux(Prepared(sourceUrl, checkSupported(HlsPlaylist.parseMedia(first.body, first.finalUrl)), null), headers, choice.conversion)
         }
         val variant = HlsPlaylist.pickVariant(
             HlsPlaylist.parseMaster(first.body, first.finalUrl, choice.audioKey),
@@ -265,7 +277,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
             .filter { it.type == "SUBTITLES" && it.url != null && (variant.subtitleGroup == null || it.groupId == variant.subtitleGroup) }
         val audio = variant.audioUrl?.let { url ->
             try {
-                loadAudio(url, headers)
+                loadAudio(url, headers, choice.conversion)
             } catch (e: IOException) {
                 if (isDrm(e)) throw e
                 Log.w(TAG, "No se pudo preparar el audio aparte: ${e.message}")
@@ -274,7 +286,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         }
         return withRemux(
             Prepared(variant.url, playlist, variant, audio, audioMissing = variant.audioUrl != null && audio == null, subtitles = subtitles),
-            headers
+            headers, choice.conversion
         )
     }
 
@@ -378,7 +390,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         val audio = selected.audioPlaylist?.let { audioPlaylist ->
             try {
                 val audioInit = fetchInit(audioPlaylist, headers)
-                audioInit?.let { Fmp4Demuxer(it) }
+                audioInit?.let { Fmp4Demuxer(it, choice.conversion.mode != ConvertMode.NONE) }
                 Log.i(TAG, "Audio DASH aparte: ${audioPlaylist.segments.size} segmentos${if (audioInit != null) " fMP4" else ""}")
                 AudioTrack(selected.audioUrl ?: sourceUrl, audioPlaylist, audioInit, reloadPlaylist = audioReload)
             } catch (e: IOException) {
@@ -397,7 +409,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                 subtitles = selected.subtitles,
                 reloadPlaylist = videoReload
             ),
-            headers
+            headers, choice.conversion
         )
     }
 
@@ -413,15 +425,15 @@ class HlsStreamer(private val upstream: UpstreamClient) {
      * Video y audio separados de YouTube (DASH): con el índice (sidx) de cada archivo se arma una
      * lista de segmentos con byte ranges, como un HLS de un solo archivo.
      */
-    fun prepareSplit(split: SplitStreams, headers: Map<String, String>): Prepared {
+    fun prepareSplit(split: SplitStreams, headers: Map<String, String>, conversion: Conversion = Conversion.NONE): Prepared {
         val video = dashPlaylist(split.video, headers)
         val audio = split.audio?.let { part ->
             val playlist = dashPlaylist(part, headers)
             AudioTrack(part.url, playlist, fetchInit(playlist, headers))
         }
         val init = fetchInit(video, headers)!!
-        Fmp4Demuxer(init) // si el códec no entra en un TS, mejor saberlo ahora
-        return Prepared(split.video.url, video, null, audio, remux = true, videoInit = init)
+        Fmp4Demuxer(init, conversion.mode == ConvertMode.ALL) // si el códec no entra en un TS, mejor saberlo ahora
+        return Prepared(split.video.url, video, null, audio, remux = true, videoInit = init, conversion = conversion)
     }
 
     private fun dashPlaylist(part: SplitStreams.Part, headers: Map<String, String>): HlsMediaPlaylist {
@@ -438,12 +450,12 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         )
     }
 
-    private fun loadAudio(url: String, headers: Map<String, String>): AudioTrack {
+    private fun loadAudio(url: String, headers: Map<String, String>, conversion: Conversion): AudioTrack {
         val text = upstream.fetchText(url, headers)
         val playlist = checkSupported(HlsPlaylist.parseMedia(text.body, text.finalUrl))
         if (playlist.segments.isEmpty()) throw IOException("el playlist del audio está vacío")
         val init = fetchInit(playlist, headers)
-        init?.let { Fmp4Demuxer(it) }
+        init?.let { Fmp4Demuxer(it, conversion.mode != ConvertMode.NONE) }
         Log.i(TAG, "Audio aparte: ${playlist.segments.size} segmentos${if (init != null) " fMP4" else ""} ($url)")
         return AudioTrack(url, playlist, init)
     }
@@ -455,11 +467,12 @@ class HlsStreamer(private val upstream: UpstreamClient) {
      * fMP4: se pasa a MPEG-TS, que es lo que abren todos los TVs, si el códec entra en un TS. Si no
      * (AV1, VP9...), se manda como MP4 fragmentado y el audio aparte se pierde.
      */
-    private fun withRemux(prepared: Prepared, headers: Map<String, String>): Prepared {
-        val init = fetchInit(prepared.playlist, headers) ?: return prepared
+    private fun withRemux(prepared: Prepared, headers: Map<String, String>, conversion: Conversion): Prepared {
+        val init = fetchInit(prepared.playlist, headers)
+            ?: return if (conversion.isActive) prepared.copy(remux = true, conversion = conversion) else prepared
         return try {
-            Fmp4Demuxer(init)
-            prepared.copy(remux = true, videoInit = init)
+            Fmp4Demuxer(init, conversion.mode == ConvertMode.ALL)
+            prepared.copy(remux = true, videoInit = init, conversion = conversion)
         } catch (e: UnsupportedMediaException) {
             if (isDrm(e)) throw IOException(e.message, e)
             Log.w(TAG, "El fMP4 no se puede pasar a TS (${e.message}): va como MP4 fragmentado")
@@ -495,23 +508,102 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         resumeIndex: ResumeIndex? = null,
         fromByte: Long = 0L,
         cache: SegmentCache? = null,
-        connection: StreamStats.Connection? = null
+        connection: StreamStats.Connection? = null,
+        subtitles: () -> Subtitles.Track? = { null }
     ) {
         val playlist = prepared.playlist
         val isTs = prepared.outputsTs
         val resumeAt = if (fromByte > 0 && isTs && !playlist.isLive) resumeIndex?.locate(fromByte) else null
-        val rawSkip = resumeAt?.second ?: 0L
-        var skip = if (prepared.remux && rawSkip > 0L) (rawSkip / TS_PACKET) * TS_PACKET else rawSkip
+        // Lo convertido no sale igual dos veces: se retoma desde el principio de ese pedazo
+        val rawSkip = if (prepared.conversion.isActive) 0L else resumeAt?.second ?: 0L
+        val skip = if (prepared.remux && rawSkip > 0L) (rawSkip / TS_PACKET) * TS_PACKET else rawSkip
         val trackResume = isTs && !playlist.isLive && (fromByte == 0L || resumeAt != null)
         // Posición del próximo segmento en el stream completo (sin corrimiento por alinear a paquete TS)
-        var position = if (resumeAt != null) fromByte - rawSkip else 0L
+        val position = if (resumeAt != null) fromByte - rawSkip else 0L
         if (resumeAt != null) Log.i(TAG, "Retomando en el byte $fromByte (segmento ${resumeAt.first})")
 
-        val queue = ArrayBlockingQueue<Chunk>(PREFETCH_SEGMENTS)
+        val produce: (BlockingQueue<Chunk>) -> Unit = { queue ->
+            withConversionSlot(prepared.conversion.isActive, cancelled) {
+                produce(prepared, headers, queue, cancelled, startSec, resumeAt?.first, cache, connection?.stats, subtitles)
+            }
+        }
+        pump(
+            out, cancelled, isTs, if (trackResume) resumeIndex else null, position, skip, connection,
+            queueSize = if (prepared.conversion.isActive) PREFETCH_PIECES else PREFETCH_SEGMENTS, produce = produce
+        ) {
+            playlist.initSegmentUrl?.takeIf { !isTs }?.let { url ->
+                val init = prepared.videoInit ?: try {
+                    upstream.fetchBytes(url, headers, playlist.initByteRange, SEGMENT_TIMEOUT_MAX_MS)
+                } catch (e: IOException) {
+                    connection?.stats?.sourceEnded("Inicio del video (EXT-X-MAP): ${e.message}")
+                    throw e
+                }
+                write(out, init, 0, init.size, connection)
+            }
+        }
+    }
+
+    /** Manda un archivo entero como MPEG-TS, convirtiéndolo a medida que la TV lo pide. */
+    fun streamFile(
+        file: ConvertibleFile,
+        conversion: Conversion,
+        out: OutputStream,
+        cancelled: AtomicBoolean,
+        startSec: Double,
+        resumeIndex: ResumeIndex,
+        fromByte: Long,
+        connection: StreamStats.Connection?,
+        cueAt: ((Long) -> String?)?
+    ) {
+        val startMs = resumeIndex.locate(fromByte)?.first?.takeIf { fromByte > 0 } ?: (startSec * 1000).toLong()
+        pump(out, cancelled, true, resumeIndex, fromByte, 0L, connection, PREFETCH_PIECES, produce = { queue ->
+            withConversionSlot(true, cancelled) {
+                val continuity = TsContinuity()
+                file.stream(conversion, startMs, cancelled, cueAt, { connection?.stats?.sourceError("Conversión: $it") }) { at, bytes ->
+                    queue.offerUnless(cancelled, Chunk(at, continuity.process(bytes, false)))
+                }
+            }
+        }) {}
+    }
+
+    /**
+     * Los códecs del celular alcanzan para una conversión a la vez: si la TV abre otra conexión,
+     * vale la nueva y se corta la anterior.
+     */
+    private fun withConversionSlot(needed: Boolean, cancelled: AtomicBoolean, block: () -> Unit) {
+        if (!needed) return block()
+        synchronized(conversionSlot) {
+            converting?.set(true)
+            converting = cancelled
+        }
+        if (!conversionSlot.tryAcquire(CONVERSION_WAIT_MS, TimeUnit.MILLISECONDS)) throw IOException("la conversión anterior no terminó")
+        try {
+            block()
+        } finally {
+            conversionSlot.release()
+        }
+    }
+
+    /** Un hilo produce pedazos y este los manda, rellenando si se demoran, hasta terminar o [cancelled]. */
+    private fun pump(
+        out: OutputStream,
+        cancelled: AtomicBoolean,
+        isTs: Boolean,
+        resumeIndex: ResumeIndex?,
+        startPosition: Long,
+        startSkip: Long,
+        connection: StreamStats.Connection?,
+        queueSize: Int,
+        produce: (BlockingQueue<Chunk>) -> Unit,
+        preamble: () -> Unit
+    ) {
+        var position = startPosition
+        var skip = startSkip
+        val queue = ArrayBlockingQueue<Chunk>(queueSize)
         val done = AtomicBoolean(false)
         val producer = Thread({
             try {
-                produce(prepared, headers, queue, cancelled, startSec, resumeAt?.first, cache, connection?.stats)
+                produce(queue)
             } catch (e: InterruptedException) {
                 // El TV cerró la conexión
             } catch (e: Exception) {
@@ -523,15 +615,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         }, "hls-producer").apply { isDaemon = true; start() }
 
         try {
-            playlist.initSegmentUrl?.takeIf { !isTs }?.let { url ->
-                val init = prepared.videoInit ?: try {
-                    upstream.fetchBytes(url, headers, playlist.initByteRange, SEGMENT_TIMEOUT_MAX_MS)
-                } catch (e: IOException) {
-                    connection?.stats?.sourceEnded("Inicio del video (EXT-X-MAP): ${e.message}")
-                    throw e
-                }
-                write(out, init, 0, init.size, connection)
-            }
+            preamble()
             var lastWrite = 0L // 0 = todavía no se mandó nada
             while (!cancelled.get()) {
                 val waitStart = System.nanoTime()
@@ -547,7 +631,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     }
                     continue
                 }
-                if (trackResume) resumeIndex?.record(position, chunk.sequence, chunk.bytes.size)
+                resumeIndex?.record(position, chunk.sequence, chunk.bytes.size)
                 val offset = minOf(skip, chunk.bytes.size.toLong()).toInt()
                 skip -= offset
                 write(out, chunk.bytes, offset, chunk.bytes.size - offset, connection)
@@ -585,7 +669,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         startSec: Double,
         startSequence: Long?,
         cache: SegmentCache?,
-        stats: StreamStats?
+        stats: StreamStats?,
+        subtitles: () -> Subtitles.Track?
     ) {
         var playlist = prepared.playlist
         val keyCache = ConcurrentHashMap<String, ByteArray>()
@@ -602,7 +687,7 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                 upstream.fetchBytes(map.url, headers, map.byteRange, SEGMENT_TIMEOUT_MAX_MS)
             }
             remuxer = if (prepared.remux) {
-                Remuxer(prepared, prepared.audio?.let { audioFeed(it, playlist, nextSeq, headers, cancelled, cache, stats, loadInit) }, loadInit)
+                Remuxer(prepared, prepared.audio?.let { audioFeed(it, playlist, nextSeq, headers, cancelled, cache, stats, loadInit, prepared.conversion) }, loadInit, converterFor(prepared.conversion, subtitles, stats), CueFinder(subtitles)::at)
             } else {
                 null
             }
@@ -652,6 +737,21 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                         continue
                     }
                     val activeRemuxer = remuxer
+                    if (activeRemuxer != null && prepared.conversion.isActive) {
+                        var cut = segment.discontinuity || forceDiscontinuity
+                        try {
+                            activeRemuxer.convert(segment, data, forceDiscontinuity, timeBefore(playlist, segment.sequence)) { piece ->
+                                queue.offerUnless(cancelled, Chunk(segment.sequence, continuity?.process(piece, cut) ?: piece))
+                                cut = false
+                            }
+                        } catch (e: ConversionException) {
+                            stats?.sourceEnded("No se pudo convertir el video: ${e.message}")
+                            throw e
+                        }
+                        forceDiscontinuity = false
+                        nextSeq = segment.sequence + 1
+                        continue
+                    }
                     val muxed = if (activeRemuxer == null) {
                         // El caché guarda el array compartido: no mutarlo en el lugar con TsContinuity
                         if (cache != null && continuity != null) data.copyOf() else data
@@ -684,7 +784,10 @@ class HlsStreamer(private val upstream: UpstreamClient) {
                     }
                     nextSeq = segment.sequence + 1
                 }
-                if (!playlist.isLive) return
+                if (!playlist.isLive) {
+                    remuxer?.finish { queue.offerUnless(cancelled, Chunk(nextSeq, continuity?.process(it, false) ?: it)) }
+                    return
+                }
 
                 idleReloads = if (pending.isEmpty()) idleReloads + 1 else 0
                 if (idleReloads > MAX_IDLE_RELOADS) {
@@ -712,6 +815,23 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         }
     }
 
+    private fun converterFor(
+        conversion: Conversion,
+        subtitles: () -> Subtitles.Track?,
+        stats: StreamStats?
+    ): (((Long) -> String?) -> SampleConverter)? {
+        if (!conversion.isActive) return null
+        return { cueAt ->
+            SampleConverter(conversion, converters, cueAt.takeIf { conversion.burnSubtitles && subtitles() != null }) {
+                stats?.sourceError("Conversión: $it")
+            }
+        }
+    }
+
+    private fun BlockingQueue<Chunk>.offerUnless(cancelled: AtomicBoolean, chunk: Chunk) {
+        while (!offer(chunk, POLL_MS, TimeUnit.MILLISECONDS)) if (cancelled.get()) throw InterruptedException()
+    }
+
     /** El audio aparte, arrancando en el segmento que acompaña al video desde [videoSequence]. */
     private fun audioFeed(
         audio: AudioTrack,
@@ -721,7 +841,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
         cancelled: AtomicBoolean,
         cache: SegmentCache?,
         stats: StreamStats?,
-        loadInit: (HlsInitMap) -> ByteArray
+        loadInit: (HlsInitMap) -> ByteArray,
+        conversion: Conversion
     ): AudioFeed {
         val before = timeBefore(playlist, videoSequence)
         val start = AudioFeed.startSequence(audio.playlist, before, playlist.totalDurationSec - before)
@@ -752,7 +873,8 @@ class HlsStreamer(private val upstream: UpstreamClient) {
             stats = stats,
             loadInit = loadInit,
             mixedContainers = mixedContainers,
-            videoStartSec = before
+            videoStartSec = before,
+            convertible = conversion.mode != ConvertMode.NONE
         )
     }
 
@@ -855,6 +977,11 @@ class HlsStreamer(private val upstream: UpstreamClient) {
     companion object {
         private const val TAG = "HlsStreamer"
         private const val PREFETCH_SEGMENTS = 2
+        /** Al convertir, cada pedazo es medio segundo: se adelantan unos 6 s. */
+        private const val PREFETCH_PIECES = 12
+        private const val CONVERSION_WAIT_MS = 8_000L
+        private val conversionSlot = java.util.concurrent.Semaphore(1)
+        private var converting: AtomicBoolean? = null
         /** Descargas simultáneas: con 3 un segmento lento no deja al TV sin datos. */
         private const val PARALLEL_DOWNLOADS = 3
         private const val SHARED_DOWNLOAD_THREADS = 6

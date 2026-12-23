@@ -6,6 +6,10 @@ import com.personal.castly.core.stream.WebReceiverJson.bool
 import com.personal.castly.core.stream.WebReceiverJson.int
 import com.personal.castly.core.stream.WebReceiverJson.long
 import com.personal.castly.core.stream.WebReceiverJson.str
+import com.personal.castly.core.stream.convert.Conversion
+import com.personal.castly.core.stream.convert.ConvertibleFile
+import com.personal.castly.core.stream.convert.CueFinder
+import com.personal.castly.core.stream.convert.ExtractedFile
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -43,7 +47,7 @@ object MediaStreamServer {
     private const val PREFERRED_PORT = 46000
     private const val COPY_BUFFER = 64 * 1024
 
-    enum class Kind { HLS_TS, HLS_FMP4, PROGRESSIVE, WEBSOCKET_TS, LOCAL_FILE, SCREEN_MIRROR }
+    enum class Kind { HLS_TS, HLS_FMP4, PROGRESSIVE, WEBSOCKET_TS, LOCAL_FILE, SCREEN_MIRROR, CONVERTED_FILE }
 
     data class Session(
         val id: String,
@@ -68,12 +72,17 @@ object MediaStreamServer {
         /** Canal en vivo desde el codificador H.264/AAC cuando se transmite la pantalla. */
         val screenMirrorHub: ScreenMirrorHub? = null,
         /** Índice de rutas y claves para proxy HLS nativo (`.m3u8` para Safari/iOS). */
-        val nativeHls: HlsNativeProxy.State = HlsNativeProxy.State()
+        val nativeHls: HlsNativeProxy.State = HlsNativeProxy.State(),
+        /** Archivo que el celular convierte mientras lo manda. */
+        val convertible: ConvertibleFile? = null,
+        val conversion: Conversion = Conversion.NONE
     ) {
+        /** Los subtítulos van dibujados en la imagen: a la TV no se le ofrecen aparte. */
+        val burnsSubtitles: Boolean get() = conversion.burnSubtitles && (convertible != null || hls?.outputsTs == true)
         val isHls: Boolean get() = kind != Kind.PROGRESSIVE && kind != Kind.LOCAL_FILE
         val isLive: Boolean get() = kind == Kind.WEBSOCKET_TS || kind == Kind.SCREEN_MIRROR || hls?.playlist?.isLive == true
-        /** Duracion total conocida (solo HLS VOD); 0 si se desconoce. */
-        val durationSec: Double get() = hls?.playlist?.takeIf { !it.isLive }?.totalDurationSec ?: 0.0
+        /** Duracion total conocida (HLS VOD o archivo convertido); 0 si se desconoce. */
+        val durationSec: Double get() = convertible?.durationSec ?: hls?.playlist?.takeIf { !it.isLive }?.totalDurationSec ?: 0.0
     }
 
     /** Headers DLNA de respuesta. Centralizados para ajustarlos con lo que capture tools/virtual_tv.py. */
@@ -204,20 +213,20 @@ object MediaStreamServer {
     fun prepareHls(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
         val prepared = hlsStreamer.prepare(sourceUrl, headers, choice)
         val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
-        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats), withWarmUp = true)
+        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats, conversion = prepared.conversion), withWarmUp = true)
     }
 
     /** Resuelve un manifiesto MPEG-DASH (.mpd) sin DRM antes de avisar al TV. Bloqueante: llamar desde IO. */
     fun prepareDash(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
         val prepared = hlsStreamer.prepareDash(sourceUrl, headers, choice)
         val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
-        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats), withWarmUp = true)
+        return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats, conversion = prepared.conversion), withWarmUp = true)
     }
 
     /** Video y audio separados (YouTube en alta calidad): se mezclan en un TS, como un HLS. */
-    fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats = StreamStats()): Session {
-        val prepared = hlsStreamer.prepareSplit(split, headers)
-        return register(Session(newId(), Kind.HLS_TS, split.video.url, headers, prepared, stats = stats), withWarmUp = true)
+    fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats = StreamStats(), conversion: Conversion = Conversion.NONE): Session {
+        val prepared = hlsStreamer.prepareSplit(split, headers, conversion)
+        return register(Session(newId(), Kind.HLS_TS, split.video.url, headers, prepared, stats = stats, conversion = conversion), withWarmUp = true)
     }
 
     /** La misma sesión con subtítulos (se sirven en /<id>/sub.srt). */
@@ -225,10 +234,10 @@ object MediaStreamServer {
         session.copy(subtitles = subtitles).also { updated -> sessions.computeIfPresent(session.id) { _, _ -> updated } }
 
     fun subtitlesUrlFor(session: Session): String? =
-        session.subtitles?.let { urlFor(session).substringBeforeLast('/') + "/sub.srt" }
+        session.subtitles?.takeIf { !session.burnsSubtitles }?.let { urlFor(session).substringBeforeLast('/') + "/sub.srt" }
 
     fun subtitlesVttUrlFor(session: Session): String? =
-        session.subtitles?.let { "/${session.id}/sub.vtt" }
+        session.subtitles?.takeIf { !session.burnsSubtitles }?.let { "/${session.id}/sub.vtt" }
 
     fun hlsPlaylistUrlFor(session: Session): String? =
         session.hls?.let { "/${session.id}/playlist.m3u8" }
@@ -256,6 +265,34 @@ object MediaStreamServer {
     /** Registra un archivo local del teléfono servido por rango HTTP para enviarlo al TV. */
     fun prepareLocalFile(sourceUrl: String, source: LocalMediaSource, stats: StreamStats = StreamStats()): Session =
         register(Session(newId(), Kind.LOCAL_FILE, sourceUrl, emptyMap(), contentType = source.mimeType, stats = stats, localSource = source))
+
+    /** El mismo archivo del teléfono, pero convertido; null si con [conversion] no hay nada que cambiarle. */
+    fun prepareConvertedLocal(sourceUrl: String, source: LocalMediaSource, conversion: Conversion, hasSubtitles: Boolean, stats: StreamStats = StreamStats()): Session? =
+        registerConverted(sourceUrl, emptyMap(), ExtractedFile(source.sizeBytes, source::open), conversion, hasSubtitles, stats)
+
+    /** Un MP4/MKV de la web, convertido; null si no hace falta o el servidor no deja leerlo por partes. Bloqueante. */
+    fun prepareConvertedProgressive(sourceUrl: String, headers: Map<String, String>, conversion: Conversion, hasSubtitles: Boolean, stats: StreamStats = StreamStats()): Session? {
+        val size = upstream.execute(sourceUrl, headers, "bytes=0-0", PROBE_TIMEOUT_MS).use { resp ->
+            resp.header("Content-Range")?.substringAfter('/')?.toLongOrNull()?.takeIf { resp.code == 206 }
+        } ?: return null
+        val file = ExtractedFile(size) { offset ->
+            val resp = upstream.execute(sourceUrl, headers, "bytes=$offset-")
+            val body = resp.body
+            if (body == null || resp.code != 206) {
+                resp.close()
+                throw IOException("la página respondió HTTP ${resp.code}")
+            }
+            body.byteStream()
+        }
+        return registerConverted(sourceUrl, headers, file, conversion, hasSubtitles, stats)
+    }
+
+    internal fun registerConverted(
+        sourceUrl: String, headers: Map<String, String>, file: ConvertibleFile, conversion: Conversion, hasSubtitles: Boolean, stats: StreamStats
+    ): Session? {
+        if (!file.needs(conversion, hasSubtitles)) return null
+        return register(Session(newId(), Kind.CONVERTED_FILE, sourceUrl, headers, stats = stats, convertible = file, conversion = conversion))
+    }
 
     /** Registra una transmisión en vivo de la pantalla del teléfono servida en /<id>/screen.ts. */
     fun prepareScreenMirror(hub: ScreenMirrorHub, stats: StreamStats = StreamStats()): Session =
@@ -286,8 +323,10 @@ object MediaStreamServer {
      * Creamos un stream nuevo que arranca en el segmento que contiene [targetSec].
      */
     fun seekHls(session: Session, targetSec: Double): Session {
-        val playlist = session.hls?.playlist ?: return session
-        val start = HlsStreamer.segmentAt(playlist, targetSec.coerceAtLeast(0.0))?.startSec ?: 0.0
+        val start = session.convertible?.startBefore(targetSec) ?: run {
+            val playlist = session.hls?.playlist ?: return session
+            HlsStreamer.segmentAt(playlist, targetSec.coerceAtLeast(0.0))?.startSec ?: 0.0
+        }
         return register(
             session.copy(id = newId(), startOffsetSec = start, resumeIndex = HlsStreamer.ResumeIndex()),
             withWarmUp = true
@@ -309,7 +348,7 @@ object MediaStreamServer {
     fun urlFor(session: Session): String {
         val port = serverSocket?.localPort ?: PREFERRED_PORT
         val file = when (session.kind) {
-            Kind.HLS_TS -> "stream.ts"
+            Kind.HLS_TS, Kind.CONVERTED_FILE -> "stream.ts"
             Kind.HLS_FMP4 -> "stream.mp4"
             Kind.PROGRESSIVE -> "video.mp4"
             Kind.LOCAL_FILE -> "video.${LocalMediaReader.fileExtensionForMime(session.contentType, session.localSource?.displayName)}"
@@ -959,11 +998,13 @@ object MediaStreamServer {
         cancelled: AtomicBoolean,
         connection: StreamStats.Connection?
     ): String {
-        val prepared = session.hls ?: run {
+        val file = session.convertible
+        val prepared = session.hls
+        if (file == null && prepared == null) {
             writeHead(out, 404, "Not Found", mapOf("Content-Length" to "0"))
             return "sin video"
         }
-        val isTs = session.kind == Kind.HLS_TS
+        val isTs = session.kind == Kind.HLS_TS || file != null
         // Largo desconocido: sin Content-Length ni chunked; el fin del stream es el cierre del socket.
         val headers = linkedMapOf(
             "Content-Type" to (session.contentType ?: if (isTs) DlnaHeaders.TS_MIME else "video/mp4"),
@@ -977,7 +1018,7 @@ object MediaStreamServer {
         // contesta 200 desde el principio, lo toma como error y abandona: solo respondemos 206 si el índice lo ubica.
         val requestedFromByte = if (isTs && request.method == "GET") rangeStart(request.headers["range"]) else 0L
         val resumeValid = requestedFromByte > 0L &&
-            (prepared.playlist.isLive || session.resumeIndex.locate(requestedFromByte) != null)
+            (prepared?.playlist?.isLive == true || session.resumeIndex.locate(requestedFromByte) != null)
         val effectiveFromByte = if (resumeValid) requestedFromByte else 0L
         if (effectiveFromByte > 0L) {
             headers["Content-Range"] = safeContentRange(effectiveFromByte)
@@ -986,9 +1027,18 @@ object MediaStreamServer {
             writeHead(out, 200, "OK", headers)
         }
         if (request.method == "HEAD") return "respondido"
+        // Pueden llegar después de armado el stream (o cambiar de desfase): se leen de la sesión vigente
+        val subtitles = { sessions[session.id]?.subtitles ?: session.subtitles }
+        if (file != null) {
+            val cueAt = if (session.conversion.burnSubtitles && subtitles() != null) CueFinder(subtitles)::at else null
+            hlsStreamer.streamFile(
+                file, session.conversion, out, cancelled, session.startOffsetSec, session.resumeIndex, effectiveFromByte, connection, cueAt
+            )
+            return "se mandó todo lo que había"
+        }
         hlsStreamer.streamTo(
-            prepared, session.headers, out, cancelled, session.startOffsetSec, session.resumeIndex, effectiveFromByte,
-            session.segmentCache, connection
+            prepared!!, session.headers, out, cancelled, session.startOffsetSec, session.resumeIndex, effectiveFromByte,
+            session.segmentCache, connection, subtitles
         )
         return "se mandó todo lo que había"
     }

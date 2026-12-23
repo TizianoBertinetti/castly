@@ -15,6 +15,7 @@ import com.personal.castly.core.stream.StreamChoice
 import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.StreamStats
 import com.personal.castly.core.stream.SubtitleOption
+import com.personal.castly.core.stream.convert.Conversion
 import com.personal.castly.core.stream.Subtitles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,7 +107,7 @@ class CastStreamPreparerTest {
             return optionsResult()
         }
 
-        override fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats) =
+        override fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats, conversion: Conversion) =
             prepareSplitResult?.invoke() ?: error("no usado")
 
         override fun prepareLocalFile(uri: String, stats: StreamStats): MediaStreamServer.Session {

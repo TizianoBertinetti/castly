@@ -3,6 +3,7 @@ package com.personal.castly.data.history
 import android.content.Context
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.core.stream.StreamChoice
+import com.personal.castly.core.stream.convert.Conversion
 import java.io.File
 import java.net.URI
 import java.text.Normalizer
@@ -55,6 +56,7 @@ object SeriesChoices {
         val localFile = choice.subtitleUrl?.startsWith("content://", ignoreCase = true) == true
         val kept = choice.copy(
             subtitleUrl = null,
+            conversion = Conversion.NONE, // eso es de la TV, no de la serie
             subtitles = if (localFile) null else choice.subtitles,
             subtitleLabel = if (localFile) null else choice.subtitleLabel,
             subtitleOffsetMs = if (localFile) 0L else choice.subtitleOffsetMs

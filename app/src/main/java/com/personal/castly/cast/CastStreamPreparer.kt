@@ -15,6 +15,7 @@ import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.StreamStats
 import com.personal.castly.core.stream.SubtitleOption
 import com.personal.castly.core.stream.Subtitles
+import com.personal.castly.core.stream.convert.Conversion
 import com.personal.castly.core.stream.toSubtitleOptions
 import com.personal.castly.core.stream.TrackLanguage
 import com.personal.castly.core.stream.UpstreamClient
@@ -27,7 +28,7 @@ import java.net.URISyntaxException
 /** Acceso al backend de streaming y resolución de páginas; desacoplado para poder testear en JVM pura. */
 internal interface StreamBackend {
     fun options(url: String, headers: Map<String, String>): StreamOptions
-    fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats): MediaStreamServer.Session
+    fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats, conversion: Conversion): MediaStreamServer.Session
     fun prepareLocalFile(uri: String, stats: StreamStats): MediaStreamServer.Session
     fun prepareProgressive(url: String, headers: Map<String, String>, stats: StreamStats): MediaStreamServer.Session
     fun prepareWebSocket(url: String, headers: Map<String, String>, stats: StreamStats): MediaStreamServer.Session
@@ -35,6 +36,10 @@ internal interface StreamBackend {
     fun prepareDash(url: String, headers: Map<String, String>, stats: StreamStats, choice: StreamChoice): MediaStreamServer.Session
     fun isHlsPlaylist(url: String, headers: Map<String, String>): Boolean
     fun isDashManifest(url: String, headers: Map<String, String>): Boolean
+    /** El archivo (del teléfono o de la web) convertido; null si no hay nada que convertirle. */
+    fun prepareConverted(
+        url: String, headers: Map<String, String>, stats: StreamStats, conversion: Conversion, hasSubtitles: Boolean
+    ): MediaStreamServer.Session? = null
     fun loadSubtitles(url: String, headers: Map<String, String>, cancelled: () -> Boolean): List<Subtitles.Cue>?
     fun resolveSite(pageUrl: String): PageVideoResolver.Site?
     suspend fun resolvePage(pageUrl: String): PageVideoResolver.Resolution
@@ -48,8 +53,17 @@ internal class DefaultStreamBackend(
     override fun options(url: String, headers: Map<String, String>): StreamOptions =
         HlsStreamer(UpstreamClient(publicOnly = true, cookieProvider = cookieProvider())).options(url, headers)
 
-    override fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats): MediaStreamServer.Session =
-        MediaStreamServer.prepareSplit(split, headers, stats)
+    override fun prepareSplit(split: SplitStreams, headers: Map<String, String>, stats: StreamStats, conversion: Conversion): MediaStreamServer.Session =
+        MediaStreamServer.prepareSplit(split, headers, stats, conversion)
+
+    override fun prepareConverted(
+        url: String, headers: Map<String, String>, stats: StreamStats, conversion: Conversion, hasSubtitles: Boolean
+    ): MediaStreamServer.Session? =
+        if (url.startsWith("http", ignoreCase = true)) {
+            MediaStreamServer.prepareConvertedProgressive(url, headers, conversion, hasSubtitles, stats)
+        } else {
+            localFileOpener(url)?.let { MediaStreamServer.prepareConvertedLocal(url, it, conversion, hasSubtitles, stats) }
+        }
 
     override fun prepareLocalFile(uri: String, stats: StreamStats): MediaStreamServer.Session {
         val source = localFileOpener(uri) ?: throw IOException("No se pudo abrir el archivo del teléfono")
@@ -242,7 +256,7 @@ internal class CastStreamPreparer(
         video.split?.let { split ->
             val chosen = split.choose(maxHeight, choice.audioKey)
             return try {
-                backend.prepareSplit(chosen, headers, report.stats) to chosen.video.height
+                backend.prepareSplit(chosen, headers, report.stats, choice.conversion) to chosen.video.height
             } catch (e: Exception) {
                 // Si no se puede armar la alta calidad, cae a HLS con audio o al MP4 de 360p (no a video mudo)
                 Log.w(TAG, "No se pudo armar video + audio separados (${e.message}): se intenta fallback con audio")
@@ -255,7 +269,9 @@ internal class CastStreamPreparer(
             }
         }
         if (video.type == StreamType.WEBSOCKET) return backend.prepareWebSocket(video.url, headers, report.stats) to null
-        if (isLocalMediaUri(video.url)) return backend.prepareLocalFile(video.url, report.stats) to null
+        if (isLocalMediaUri(video.url)) {
+            return (convertedOrNull(video, headers, choice, report) ?: backend.prepareLocalFile(video.url, report.stats)) to null
+        }
         if (video.type == StreamType.DASH || video.url.contains(".mpd", ignoreCase = true)) {
             val session = backend.prepareDash(video.url, headers, report.stats, effective)
             return session to session.hls?.variant?.height
@@ -272,10 +288,26 @@ internal class CastStreamPreparer(
                 val session = backend.prepareDash(video.url, headers, report.stats, effective)
                 return session to session.hls?.variant?.height
             }
-            return backend.prepareProgressive(video.url, headers, report.stats) to null
+            return (convertedOrNull(video, headers, choice, report) ?: backend.prepareProgressive(video.url, headers, report.stats)) to null
         }
         val session = backend.prepareHls(video.url, headers, report.stats, effective)
         return session to session.hls?.variant?.height
+    }
+
+    /** Si para esta TV hay que convertir el archivo. Un problema acá no corta el envío: va como vino. */
+    private fun convertedOrNull(video: VideoUrl, headers: Map<String, String>, choice: StreamChoice, report: CastReport): MediaStreamServer.Session? {
+        if (!choice.conversion.isActive) return null
+        val mayHaveSubtitles = choice.subtitles != false && (choice.subtitleUrl != null || video.subtitles.isNotEmpty())
+        return try {
+            backend.prepareConverted(video.url, headers, report.stats, choice.conversion, mayHaveSubtitles)
+                ?.also { report.step("El celular convierte el archivo (${it.convertible?.description})") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "No se puede convertir: ${e.message}")
+            report.step("No se pudo convertir (${e.message}): se manda como viene")
+            null
+        }
     }
 
     /**

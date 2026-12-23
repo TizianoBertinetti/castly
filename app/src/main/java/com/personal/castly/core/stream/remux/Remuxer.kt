@@ -6,6 +6,8 @@ import com.personal.castly.core.stream.HlsMediaPlaylist
 import com.personal.castly.core.stream.HlsSegment
 import com.personal.castly.core.stream.HlsStreamer
 import com.personal.castly.core.stream.StreamStats
+import com.personal.castly.core.stream.convert.ConvertMode
+import com.personal.castly.core.stream.convert.SampleConverter
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -21,10 +23,18 @@ import kotlin.math.abs
 internal class Remuxer(
     prepared: HlsStreamer.Prepared,
     private val audio: AudioFeed?,
-    private val loadInit: ((HlsInitMap) -> ByteArray)? = null
+    private val loadInit: ((HlsInitMap) -> ByteArray)? = null,
+    /** Con conversión activa, los cuadros pasan por acá antes de armar el MPEG-TS. */
+    newConverter: ((cueAt: (Long) -> String?) -> SampleConverter)? = null,
+    /** Subtítulo a dibujar en ese milisegundo del video. */
+    private val cueAt: (Long) -> String? = { null }
 ) {
 
-    private val defaultVideoDemuxer = prepared.videoInit?.let { Fmp4Demuxer(it) }
+    private val convertible = prepared.conversion.mode == ConvertMode.ALL
+    private val defaultVideoDemuxer = prepared.videoInit?.let { Fmp4Demuxer(it, convertible) }
+    private val converter = newConverter?.invoke { ticks -> cueAt(ticks / 90 + timelineMs) }
+    /** Lo que hay que sumarle al reloj del segmento para tener el momento del video completo. */
+    private var timelineMs = 0L
     private val initDemuxers = HashMap<HlsInitMap, Fmp4Demuxer>().apply {
         val initUrl = prepared.playlist.initSegmentUrl
         if (initUrl != null && defaultVideoDemuxer != null) {
@@ -43,6 +53,58 @@ internal class Remuxer(
         forceDiscontinuity: Boolean = false,
         videoPositionSec: Double? = null
     ): ByteArray {
+        val samples = samplesOf(segment, data, forceDiscontinuity, videoPositionSec) ?: return ByteArray(0)
+        return muxer!!.mux(samples)
+    }
+
+    /**
+     * Como [remux], pero convirtiendo: entrega pedazos cortos apenas están, porque un segmento entero
+     * tarda. Lo último de cada segmento puede salir con el siguiente o con [finish].
+     */
+    fun convert(
+        segment: HlsSegment,
+        data: ByteArray,
+        forceDiscontinuity: Boolean,
+        videoPositionSec: Double?,
+        sink: (ByteArray) -> Unit
+    ) {
+        val converter = converter!!
+        // El reloj puede cambiar: lo que quedó adentro sale con el anterior
+        if (segment.discontinuity) finish(sink)
+        val samples = samplesOf(segment, data, forceDiscontinuity, videoPositionSec) ?: return
+        val firstShown = samples.filter { it.track.kind == EsKind.VIDEO }.minOf { it.pts }
+        timelineMs = ((videoPositionSec ?: 0.0) * 1000).toLong() - firstShown / 90
+        for (sample in samples) {
+            converter.convert(listOf(sample)) { converted += it }
+            if (converted.isNotEmpty() && converted.maxOf { it.dts } - converted.minOf { it.dts } >= PIECE_TICKS) sendConverted(sink)
+        }
+        sendConverted(sink)
+    }
+
+    /** Entrega lo que quedó adentro de los conversores. */
+    fun finish(sink: (ByteArray) -> Unit) {
+        converter?.flush { converted += it }
+        sendConverted(sink)
+    }
+
+    private val converted = ArrayList<EsSample>()
+
+    private fun sendConverted(sink: (ByteArray) -> Unit) {
+        val muxer = muxer
+        if (converted.isEmpty() || muxer == null) return
+        converted.sortWith(compareBy<EsSample> { it.dts }.thenBy { if (it.track.kind == EsKind.VIDEO) 0 else 1 })
+        val piece = muxer.mux(converted)
+        converted.clear()
+        sink(piece)
+    }
+
+    /** Los cuadros del segmento, con su audio, en orden; null si no traía imagen. */
+    private fun samplesOf(
+        segment: HlsSegment,
+        data: ByteArray,
+        forceDiscontinuity: Boolean,
+        videoPositionSec: Double?
+    ): List<EsSample>? {
         val discontinuity = segment.discontinuity || forceDiscontinuity
         if (discontinuity) {
             videoUnwrapper.reset()
@@ -52,7 +114,7 @@ internal class Remuxer(
         val demuxed = demuxVideo(segment, data)
         // Con audio aparte, el que viniera adentro del video (raro) se ignora
         val video = if (audio != null) demuxed.of(EsKind.VIDEO) else demuxed
-        if (video.samples.isEmpty()) return ByteArray(0)
+        if (video.samples.isEmpty()) return null
         val start = video.samples.minOf { it.dts }
         val end = start + (segment.durationSec * 90_000).toLong()
         val audioSamples = audio?.take(start, end, discontinuity, videoPositionSec).orEmpty()
@@ -61,17 +123,16 @@ internal class Remuxer(
         // cambiaran en un hueco de audio, el TV perdería la pista
         val tracks = video.tracks + listOfNotNull(audio?.track)
         val mapping = stabilize(tracks)
-        val samples = (video.samples + audioSamples)
+        return (video.samples + audioSamples)
             .mapNotNull { s -> mapping[s.track]?.let { if (it === s.track) s else EsSample(it, s.pts, s.dts, s.keyframe, s.data) } }
             .sortedWith(compareBy<EsSample> { it.dts }.thenBy { if (it.track.kind == EsKind.VIDEO) 0 else 1 })
-        return muxer!!.mux(samples)
     }
 
     private fun demuxVideo(segment: HlsSegment, data: ByteArray): Demuxed {
         val map = segment.initMap
         if (map != null) {
             val demuxer = initDemuxers[map]
-                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it) }?.also { initDemuxers[map] = it }
+                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it, convertible) }?.also { initDemuxers[map] = it }
                 ?: defaultVideoDemuxer
             if (demuxer != null) return demuxer.demux(data)
         }
@@ -83,6 +144,7 @@ internal class Remuxer(
 
     fun close() {
         audio?.close()
+        converter?.close()
     }
 
     /**
@@ -95,9 +157,15 @@ internal class Remuxer(
             val version = if (muxer == null) 0 else (++pmtVersion and 0x1F)
             stableTracks.clear()
             stableTracks += tracks
-            muxer = TsMuxer(stableTracks.toList(), pmtVersion = version)
+            val outputs = if (converter == null) stableTracks.toList() else stableTracks.mapNotNull { converter.outputOf(it) }
+            muxer = TsMuxer(outputs, pmtVersion = version)
         }
         return tracks.indices.associate { tracks[it] to stableTracks[it] }
+    }
+
+    private companion object {
+        /** Medio segundo de video por pedazo. */
+        const val PIECE_TICKS = 45_000L
     }
 }
 
@@ -117,7 +185,8 @@ internal class AudioFeed(
     private val stats: StreamStats?,
     private val loadInit: ((HlsInitMap) -> ByteArray)? = null,
     private val mixedContainers: Boolean = false,
-    private val videoStartSec: Double = 0.0
+    private val videoStartSec: Double = 0.0,
+    private val convertible: Boolean = false
 ) {
     /** La pista de audio, cuando ya se leyó el primer segmento. */
     var track: EsTrack? = null
@@ -125,7 +194,7 @@ internal class AudioFeed(
 
     private var playlist = audio.playlist
     private var nextSeq = startSequence
-    private val defaultDemuxer = audio.init?.let { Fmp4Demuxer(it) }
+    private val defaultDemuxer = audio.init?.let { Fmp4Demuxer(it, convertible) }
     private val initDemuxers = HashMap<HlsInitMap, Fmp4Demuxer>().apply {
         val initUrl = audio.playlist.initSegmentUrl
         if (initUrl != null && defaultDemuxer != null) {
@@ -269,7 +338,7 @@ internal class AudioFeed(
         }
         val segDemuxer = segment.initMap?.let { map ->
             initDemuxers[map]
-                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it) }?.also { initDemuxers[map] = it }
+                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it, convertible) }?.also { initDemuxers[map] = it }
                 ?: defaultDemuxer
         } ?: defaultDemuxer
         val looksTs = data.size >= 188 && data[0] == 0x47.toByte() && (data.size < 376 || data[188] == 0x47.toByte())

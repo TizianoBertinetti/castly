@@ -203,7 +203,7 @@ object WebReceiverController {
                 session.kind == MediaStreamServer.Kind.SCREEN_MIRROR ||
                     session.kind == MediaStreamServer.Kind.WEBSOCKET_TS ||
                     session.hls?.playlist?.isLive == true -> "mpegts_live"
-                session.kind == MediaStreamServer.Kind.HLS_TS -> "mpegts_vod"
+                session.kind == MediaStreamServer.Kind.HLS_TS || session.kind == MediaStreamServer.Kind.CONVERTED_FILE -> "mpegts_vod"
                 else -> "native"
             }
         }

@@ -699,7 +699,8 @@ fun RemoteControlSheet(
                                         subtitlesDefault = subtitlesEnabled,
                                         onChange = { CastManager.changeChoice(it) },
                                         canResetAutoQuality = canResetAutoQuality,
-                                        onPickLocalSubtitle = pickLocalSubtitle
+                                        onPickLocalSubtitle = pickLocalSubtitle,
+                                        canConvert = !sessionState.isWebReceiver && CastManager.canConvertForCurrentTv()
                                     )
                                 }
                                 RemoteDockPanel.TIMER -> {

@@ -1,5 +1,6 @@
 package com.personal.castly.core.stream
 
+import com.personal.castly.core.stream.convert.Conversion
 import java.util.Locale
 
 /**
@@ -17,7 +18,9 @@ data class StreamChoice(
     /** Etiqueta visible de la pista elegida (útil para archivos locales `.srt`/`.vtt`). */
     val subtitleLabel: String? = null,
     /** Ajuste manual de sincronización de subtítulos en ms (positivo = aparecen más tarde). */
-    val subtitleOffsetMs: Long = 0L
+    val subtitleOffsetMs: Long = 0L,
+    /** Qué se convierte en el celular para esta TV; se recuerda por TV. */
+    val conversion: Conversion = Conversion.NONE
 )
 
 /** Un audio que se puede elegir: [key] es el idioma ("es", "en") o, si no lo dice, el nombre. */

@@ -1,5 +1,7 @@
 package com.personal.castly.core.stream.remux
 
+import com.personal.castly.core.stream.convert.CodecConfig
+
 /**
  * Pistas y muestras "sueltas" (elementary streams) que se sacan de un segmento fMP4, TS o de
  * audio empaquetado, para volver a armarlas juntas en un MPEG-TS propio ([TsMuxer]).
@@ -13,7 +15,9 @@ class EsTrack(
     /** stream_type del PMT: 0x1B H.264, 0x24 HEVC, 0x0F AAC (ADTS), 0x03/0x04 MP3, 0x81 AC-3, 0x87 E-AC-3. */
     val streamType: Int,
     /** ES_info del PMT tal como venía (idioma, AC-3 en DVB...). */
-    val descriptors: ByteArray = ByteArray(0)
+    val descriptors: ByteArray = ByteArray(0),
+    /** Datos para abrir el decodificador, cuando la pista se puede convertir en el celular. */
+    val config: CodecConfig? = null
 ) {
     /** stream_id del PES: video 0xE0, audio MPEG 0xC0, AC-3 y otros privados 0xBD. */
     val streamId: Int get() = when {
@@ -22,7 +26,8 @@ class EsTrack(
         else -> 0xBD
     }
 
-    fun sameFormat(other: EsTrack) = kind == other.kind && streamType == other.streamType
+    fun sameFormat(other: EsTrack) =
+        kind == other.kind && streamType == other.streamType && config?.mime == other.config?.mime
 
     companion object {
         const val STREAM_MP3 = 0x03
@@ -33,6 +38,8 @@ class EsTrack(
         const val STREAM_HEVC = 0x24
         const val STREAM_AC3 = 0x81
         const val STREAM_EAC3 = 0x87
+        /** No existe en un MPEG-TS: solo sirve si el celular la convierte antes. */
+        const val STREAM_NEEDS_CONVERSION = 0x100
     }
 }
 

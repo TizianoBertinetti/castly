@@ -1,6 +1,7 @@
 package com.personal.castly.cast
 
 import com.personal.castly.core.sniffer.VideoUrl
+import com.personal.castly.core.stream.convert.ConvertMode
 import com.personal.castly.core.stream.MediaStreamServer
 import com.personal.castly.core.stream.StreamStats
 import java.text.SimpleDateFormat
@@ -146,6 +147,10 @@ class CastReport(
         )
     }
 
+    private val convertHint: String
+        get() = if (stream?.conversion?.mode == ConvertMode.ALL || !CastManager.canConvertFor(device.locationUrl)) ""
+        else ", o volvé a mandarlo eligiendo «Convertir: Sonido e imagen»"
+
     private fun neverPlayedDiagnosis(): Diagnosis {
         val gets = stats.connections.filter { it.method == "GET" }
         if (gets.isEmpty()) {
@@ -172,7 +177,7 @@ class CastReport(
                 )
                 tvLeftWithVideoReady -> Diagnosis(
                     "El TV no pudo abrir el video",
-                    "El TV pidió el video y cortó antes de recibirlo. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción."
+                    "El TV pidió el video y cortó antes de recibirlo. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción$convertHint."
                 )
                 else -> Diagnosis(
                     "La página no entregó el video",
@@ -189,11 +194,11 @@ class CastReport(
             )
             sending > waiting && sending > SLOW_MS -> Diagnosis(
                 "El video no le llegaba bien al TV",
-                "El celular tenía el video pero el TV lo recibía muy despacio (en total se le mandaron ${size(bytes)}). Puede ser el Wi-Fi del TV: acercá el celular y el TV al router o conectá el TV por cable. Si así tampoco anda, el TV no puede con el formato de esta fuente: probá con otra opción."
+                "El celular tenía el video pero el TV lo recibía muy despacio (en total se le mandaron ${size(bytes)}). Puede ser el Wi-Fi del TV: acercá el celular y el TV al router o conectá el TV por cable. Si así tampoco anda, el TV no puede con el formato de esta fuente: probá con otra opción$convertHint."
             )
             else -> Diagnosis(
                 "El TV no pudo abrir el video",
-                "Al TV se le mandaron ${size(bytes)} de video pero no lo pudo reproducir. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción." +
+                "Al TV se le mandaron ${size(bytes)} de video pero no lo pudo reproducir. Lo más probable es que no le sirva el formato de esta fuente: probá con otra opción$convertHint." +
                     if (stream?.kind == MediaStreamServer.Kind.HLS_FMP4) " Esta fuente manda el video como MP4 fragmentado, que muchos TVs no abren." else ""
             )
         }
@@ -350,6 +355,7 @@ class CastReport(
         private fun describeKind(session: MediaStreamServer.Session) = when (session.kind) {
             MediaStreamServer.Kind.HLS_TS -> "HLS convertido a MPEG-TS continuo"
             MediaStreamServer.Kind.HLS_FMP4 -> "HLS fMP4 convertido a MP4 fragmentado continuo"
+            MediaStreamServer.Kind.CONVERTED_FILE -> "Archivo convertido en el celular a MPEG-TS continuo"
             MediaStreamServer.Kind.PROGRESSIVE -> "MP4 por el celular (proxy con Range)"
             MediaStreamServer.Kind.LOCAL_FILE -> "Archivo local del teléfono (con Range)"
             MediaStreamServer.Kind.WEBSOCKET_TS -> "MPEG-TS de un WebSocket reenviado como TS continuo"

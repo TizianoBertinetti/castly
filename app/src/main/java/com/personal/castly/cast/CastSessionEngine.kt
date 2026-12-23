@@ -182,6 +182,7 @@ internal class CastSessionEngine(
     private val generation = AtomicInteger()
 
     @Volatile private var currentDevice: DiscoveredDevice? = null
+    val currentTvLocation: String? get() = currentDevice?.locationUrl
     /** TV en preparación mientras se resuelve o abre un stream (permite Siguiente/Anterior sin esperar al TV). */
     @Volatile private var pendingDevice: DiscoveredDevice? = null
     /** Stream que está consumiendo el TV ahora (cambia en cada seek de HLS). */
@@ -975,6 +976,7 @@ internal class CastSessionEngine(
         env.setAllowedClient(clientIp)
         val streamUrl = env.urlFor(stream)
         val isTs = stream.kind == MediaStreamServer.Kind.HLS_TS ||
+            stream.kind == MediaStreamServer.Kind.CONVERTED_FILE ||
             stream.kind == MediaStreamServer.Kind.WEBSOCKET_TS ||
             stream.kind == MediaStreamServer.Kind.SCREEN_MIRROR
         val candidates = when {

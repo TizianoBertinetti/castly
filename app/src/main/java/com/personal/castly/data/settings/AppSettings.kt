@@ -6,6 +6,8 @@ import com.personal.castly.core.stream.WebReceiverDisplayPrefs
 import com.personal.castly.core.stream.WebSubtitleBackground
 import com.personal.castly.core.stream.WebSubtitleColor
 import com.personal.castly.core.stream.WebSubtitleSize
+import com.personal.castly.core.stream.convert.Conversion
+import com.personal.castly.core.stream.convert.ConvertMode
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -80,6 +82,8 @@ object AppSettings {
     private const val KEY_SUBTITLES = "send_subtitles"
     private const val KEY_LAST_TV_DIRECT = "cast_to_last_tv"
     private const val KEY_QUALITY_PREFIX = "quality_for_"
+    private const val KEY_CONVERT_PREFIX = "convert_for_"
+    private const val KEY_BURN_PREFIX = "burn_for_"
     private const val KEY_AUDIO = "audio_key"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_WEB_ASPECT_FIT = "web_aspect_fit"
@@ -185,6 +189,21 @@ object AppSettings {
 
     fun setQualityFor(tvLocation: String, maxHeight: Int?) {
         prefs.edit { putInt(KEY_QUALITY_PREFIX + tvLocation.hashCode(), maxHeight ?: 0) }
+    }
+
+    /** Qué convierte el celular para esa TV (de fábrica, nada). */
+    fun conversionFor(tvLocation: String?): Conversion = tvLocation?.let {
+        Conversion(
+            ConvertMode.fromStored(prefs.getString(KEY_CONVERT_PREFIX + it.hashCode(), null)),
+            prefs.getBoolean(KEY_BURN_PREFIX + it.hashCode(), false)
+        )
+    } ?: Conversion.NONE
+
+    fun setConversionFor(tvLocation: String, conversion: Conversion) {
+        prefs.edit {
+            putString(KEY_CONVERT_PREFIX + tvLocation.hashCode(), conversion.mode.name)
+            putBoolean(KEY_BURN_PREFIX + tvLocation.hashCode(), conversion.burnSubtitles)
+        }
     }
 
     /** Idioma de audio elegido la última vez (vale para todos los videos); null = automático. */

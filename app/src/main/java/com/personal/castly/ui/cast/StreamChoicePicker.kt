@@ -28,6 +28,7 @@ import com.personal.castly.core.stream.LocalMediaReader
 import com.personal.castly.core.stream.StreamChoice
 import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.Subtitles
+import com.personal.castly.core.stream.convert.ConvertMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,7 +45,9 @@ fun StreamChoicePicker(
     onChange: (StreamChoice) -> Unit,
     modifier: Modifier = Modifier,
     canResetAutoQuality: Boolean = false,
-    onPickLocalSubtitle: (() -> Unit)? = null
+    onPickLocalSubtitle: (() -> Unit)? = null,
+    /** La TV es DLNA: el celular puede convertir lo que ella no entiende. */
+    canConvert: Boolean = false
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (options.heights.size > 1) {
@@ -137,6 +140,35 @@ fun StreamChoicePicker(
                 }
                 Chip("+0.5s", selected = false, enabled = shift < Subtitles.MAX_OFFSET_MS) { shiftBy(500L) }
                 Chip("+1s", selected = false, enabled = shift < Subtitles.MAX_OFFSET_MS) { shiftBy(1_000L) }
+            }
+        }
+        if (canConvert) {
+            val conversion = choice.conversion
+            if (subsActive) {
+                ChoiceRow("Los muestra") {
+                    Chip("La tele", !conversion.burnSubtitles) {
+                        if (conversion.burnSubtitles) onChange(choice.copy(conversion = conversion.copy(burnSubtitles = false)))
+                    }
+                    Chip("El celular, sobre la imagen", conversion.burnSubtitles) {
+                        if (!conversion.burnSubtitles) onChange(choice.copy(conversion = conversion.copy(burnSubtitles = true)))
+                    }
+                }
+            }
+            ChoiceRow("Convertir") {
+                listOf(ConvertMode.NONE to "No", ConvertMode.AUDIO to "Sonido", ConvertMode.ALL to "Sonido e imagen").forEach { (mode, label) ->
+                    Chip(label, conversion.mode == mode) {
+                        if (conversion.mode != mode) onChange(choice.copy(conversion = conversion.copy(mode = mode)))
+                    }
+                }
+            }
+            val help = when {
+                conversion.burnSubtitles && subsActive || conversion.mode == ConvertMode.ALL ->
+                    "Usa más batería y el celular se calienta. Se recuerda para esta tele."
+                conversion.mode == ConvertMode.AUDIO -> "Para cuando se ve pero no se escucha. Se recuerda para esta tele."
+                else -> null
+            }
+            if (help != null) {
+                Text(help, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

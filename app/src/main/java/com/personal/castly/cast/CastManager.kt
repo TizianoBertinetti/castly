@@ -14,6 +14,7 @@ import com.personal.castly.core.stream.MediaStreamServer
 import com.personal.castly.core.stream.PairingInfo
 import com.personal.castly.core.stream.ScreenMirrorHub
 import com.personal.castly.core.stream.StreamChoice
+import com.personal.castly.core.stream.convert.Conversion
 import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.StreamStats
 import com.personal.castly.core.stream.Subtitles
@@ -331,14 +332,23 @@ object CastManager {
 
     private fun savedChoice(tvLocation: String?, video: VideoUrl?): StreamChoice {
         val quality = AppSettings.qualityFor(tvLocation)
-        return SeriesChoices.choiceFor(video, tvLocation, quality)
+        val choice = SeriesChoices.choiceFor(video, tvLocation, quality)
             ?: StreamChoice(maxHeight = quality, audioKey = AppSettings.audioKey())
+        return choice.copy(conversion = if (canConvertFor(tvLocation)) AppSettings.conversionFor(tvLocation) else Conversion.NONE)
     }
+
+    /** Solo para TVs DLNA: un Chromecast y el navegador piden el video por partes y ya muestran los subtítulos. */
+    fun canConvertFor(tvLocation: String?): Boolean =
+        tvLocation != null && !WebReceiverController.isWebReceiverLocation(tvLocation) &&
+            !ChromecastController.isChromecastLocation(tvLocation)
+
+    fun canConvertForCurrentTv(): Boolean = canConvertFor(engine.currentTvLocation)
 
     /** Guarda lo que eligió el usuario para esa TV, y para los próximos capítulos de la misma serie. */
     fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) {
         AppSettings.setQualityFor(device.locationUrl, choice.maxHeight)
         AppSettings.setAudioKey(choice.audioKey)
+        if (canConvertFor(device.locationUrl)) AppSettings.setConversionFor(device.locationUrl, choice.conversion)
         if (video != null) SeriesChoices.remember(video, device.locationUrl, choice)
     }
 

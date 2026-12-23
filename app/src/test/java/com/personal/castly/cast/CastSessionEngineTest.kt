@@ -207,7 +207,7 @@ class CastSessionEngineTest {
                 MediaStreamServer.Kind.WEBSOCKET_TS -> "live.ts"
                 MediaStreamServer.Kind.SCREEN_MIRROR -> "screen.ts"
                 MediaStreamServer.Kind.HLS_FMP4 -> "stream.mp4"
-                MediaStreamServer.Kind.HLS_TS -> "stream.ts"
+                MediaStreamServer.Kind.HLS_TS, MediaStreamServer.Kind.CONVERTED_FILE -> "stream.ts"
             }
             return "http://${localIp ?: "127.0.0.1"}:46000/${session.id}/$file"
         }

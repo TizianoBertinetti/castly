@@ -138,6 +138,7 @@ fun CastDeviceSheet(
     var qualityTouched by remember { mutableStateOf(false) }
     var audioTouched by remember { mutableStateOf(false) }
     var subtitlesTouched by remember { mutableStateOf(false) }
+    var conversionTouched by remember { mutableStateOf(false) }
     val subtitlesDefault = remember { AppSettings.subtitlesEnabled.value }
     val pickLocalSubtitle = rememberLocalSubtitlePicker { uri, label ->
         choice = choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label)
@@ -152,9 +153,10 @@ fun CastDeviceSheet(
             subtitles = if (subtitlesTouched) choice.subtitles else saved.subtitles,
             subtitleUrl = if (subtitlesTouched) choice.subtitleUrl else saved.subtitleUrl,
             subtitleLabel = if (subtitlesTouched) choice.subtitleLabel else saved.subtitleLabel,
-            subtitleOffsetMs = if (subtitlesTouched) choice.subtitleOffsetMs else saved.subtitleOffsetMs
+            subtitleOffsetMs = if (subtitlesTouched) choice.subtitleOffsetMs else saved.subtitleOffsetMs,
+            conversion = if (conversionTouched && CastManager.canConvertFor(device.locationUrl)) choice.conversion else saved.conversion
         )
-        if (qualityTouched || audioTouched || subtitlesTouched) CastManager.rememberChoice(device, titledVideo, effective)
+        if (qualityTouched || audioTouched || subtitlesTouched || conversionTouched) CastManager.rememberChoice(device, titledVideo, effective)
         return effective
     }
 
@@ -363,6 +365,7 @@ fun CastDeviceSheet(
                                                 qualityTouched = false
                                                 audioTouched = false
                                                 subtitlesTouched = false
+                                                conversionTouched = false
                                             }
                                             onSelectVideo?.invoke(candidate)
                                             showVideoSwitcher = false
@@ -396,6 +399,7 @@ fun CastDeviceSheet(
                             onChange = { next ->
                                 if (next.maxHeight != choice.maxHeight) qualityTouched = true
                                 if (next.audioKey != choice.audioKey) audioTouched = true
+                                if (next.conversion != choice.conversion) conversionTouched = true
                                 if (next.subtitles != choice.subtitles ||
                                     next.subtitleUrl != choice.subtitleUrl ||
                                     next.subtitleOffsetMs != choice.subtitleOffsetMs
@@ -405,7 +409,9 @@ fun CastDeviceSheet(
                                 choice = next
                             },
                             canResetAutoQuality = lastLocation != null,
-                            onPickLocalSubtitle = pickLocalSubtitle
+                            onPickLocalSubtitle = pickLocalSubtitle,
+                            canConvert = lastLocation == null || CastManager.canConvertFor(lastLocation) ||
+                                sortedDevices.any { CastManager.canConvertFor(it.locationUrl) }
                         )
                     }
                 }

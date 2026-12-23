@@ -1,5 +1,6 @@
 package com.personal.castly.core.stream.remux
 
+import com.personal.castly.core.stream.convert.CodecConfig
 import java.io.ByteArrayOutputStream
 
 /**
@@ -9,7 +10,11 @@ import java.io.ByteArrayOutputStream
  *
  * Con estado: si un fragmento no trae tfdt, sigue desde donde terminó el anterior de esa pista.
  */
-class Fmp4Demuxer(init: ByteArray) {
+class Fmp4Demuxer(
+    init: ByteArray,
+    /** El celular va a convertir lo que no entra en un MPEG-TS (AV1, VP9, Opus): esas pistas también se leen. */
+    private val convertible: Boolean = false
+) {
 
     private class Track(
         val id: Int,
@@ -240,7 +245,7 @@ class Fmp4Demuxer(init: ByteArray) {
         if (start < 0 || size <= 0 || start > d.size - size) return null
         val es = track.es
         if (track.adts != null) return track.adts.header(size) + d.copyOfRange(start, start + size)
-        if (es.kind == EsKind.AUDIO) return d.copyOfRange(start, start + size)
+        if (es.kind == EsKind.AUDIO || es.streamType == EsTrack.STREAM_NEEDS_CONVERSION) return d.copyOfRange(start, start + size)
         if (track.nalLengthSize !in 1..4) return null
         // Video: largo + NAL -> 00 00 00 01 + NAL, con delimitador y, en keyframes, los parámetros
         val out = ByteArrayOutputStream(size + track.parameterSets.size + 16)
@@ -343,9 +348,39 @@ class Fmp4Demuxer(init: ByteArray) {
             }
             "ac-3" -> Track(id, EsTrack(EsKind.AUDIO, EsTrack.STREAM_AC3), timescale, editShift, 0, ByteArray(0), null)
             "ec-3" -> Track(id, EsTrack(EsKind.AUDIO, EsTrack.STREAM_EAC3), timescale, editShift, 0, ByteArray(0), null)
+            "av01", "vp09" -> {
+                if (!convertible || entry.body + 78 > entry.end) throw notForTs(entry.type)
+                val av1C = Box.find(d, entry.body + 78, entry.end, "av1C")
+                val config = CodecConfig(
+                    mime = if (entry.type == "av01") "video/av01" else "video/x-vnd.on2.vp9",
+                    csd = listOfNotNull(av1C?.let { d.copyOfRange(it.body, it.end) }),
+                    width = u16(d, entry.body + 24), height = u16(d, entry.body + 26)
+                )
+                Track(id, EsTrack(EsKind.VIDEO, EsTrack.STREAM_NEEDS_CONVERSION, config = config), timescale, editShift, 0, ByteArray(0), null)
+            }
+            "Opus" -> {
+                val dOps = if (convertible && entry.body + 28 <= entry.end) Box.find(d, entry.body + 28, entry.end, "dOps") else null
+                if (dOps == null || dOps.body + 11 > dOps.end) throw notForTs(entry.type)
+                val channels = d[dOps.body + 1].toInt() and 0xFF
+                val config = CodecConfig("audio/opus", opusConfig(d, dOps), sampleRate = 48_000, channels = channels)
+                Track(id, EsTrack(EsKind.AUDIO, EsTrack.STREAM_NEEDS_CONVERSION, config = config), timescale, editShift, 0, ByteArray(0), null)
+            }
             "encv", "enca" -> throw UnsupportedMediaException("el video está protegido con DRM y no se puede enviar al TV")
-            else -> throw UnsupportedMediaException("el códec ${entry.type} no se puede mandar a un TV por DLNA")
+            else -> throw notForTs(entry.type)
         }
+    }
+
+    private fun notForTs(codec: String) = UnsupportedMediaException("el códec $codec no se puede mandar a un TV por DLNA")
+
+    /** La caja dOps guarda lo mismo que la cabecera OpusHead, pero con los números al revés. */
+    private fun opusConfig(d: ByteArray, dOps: Box): List<ByteArray> {
+        val preSkip = u16(d, dOps.body + 2)
+        val rest = d.copyOfRange(dOps.body + 10, dOps.end)
+        val head = "OpusHead".toByteArray(Charsets.ISO_8859_1) +
+            byteArrayOf(1, d[dOps.body + 1], preSkip.toByte(), (preSkip shr 8).toByte()) +
+            ByteArray(4) { d[dOps.body + 7 - it] } + byteArrayOf(d[dOps.body + 9], d[dOps.body + 8]) + rest
+        fun nanos(value: Long) = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.nativeOrder()).putLong(value).array()
+        return listOf(head, nanos(preSkip * 1_000_000_000L / 48_000), nanos(80_000_000L))
     }
 
     private fun parseAvcC(d: ByteArray, start: Int, end: Int): Pair<Int, ByteArray> {
@@ -460,6 +495,8 @@ class Fmp4Demuxer(init: ByteArray) {
             if (objectType !in 1..4) objectType = 2
             return AdtsConfig(objectType, frequencyIndex, channels)
         }
+
+        private fun u16(d: ByteArray, o: Int): Int = ((d[o].toInt() and 0xFF) shl 8) or (d[o + 1].toInt() and 0xFF)
 
         private fun u32(d: ByteArray, o: Int): Long =
             ((d[o].toLong() and 0xFF) shl 24) or ((d[o + 1].toLong() and 0xFF) shl 16) or
