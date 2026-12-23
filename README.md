@@ -68,7 +68,7 @@ Decisiones técnicas, con su porqué y su costo:
 - **Todo pasa por el celular.** Evita los problemas de headers, cookies, HTTPS y formatos. Costo: el teléfono tiene que seguir encendido y en la red, y gasta batería y Wi-Fi.
 - **Remux propio a MPEG-TS, sin recodificar.** HLS y DASH se convierten en un MPEG-TS continuo porque el Philips rechaza el `.m3u8`, y no se toca la calidad. Costo: hay que mantener los demuxers y el muxer, un salto en HLS rearma el stream y AV1 o VP9 dependen de lo que soporte el televisor.
 - **Servidor HTTP sobre `ServerSocket` en el puerto 46000** (uno libre si está ocupado), en lugar de Ktor: Ktor agrega `chunked` solo y eso rompe televisores viejos. Costo: un HTTP mínimo escrito a mano, con sus propios tests. El servidor solo sirve el video a la IP del televisor elegido y al propio celular.
-- **Cast V2 implementado a mano.** La app no depende de Google Play Services. Costo: el protocolo (Protobuf y JSON) es propio y no se validó en un Chromecast real; además el TLS no verifica la identidad del equipo, solo que la IP sea local.
+- **Cast V2 implementado a mano.** La app no depende de Google Play Services. Costo: el protocolo (Protobuf y JSON) es propio y hay que mantenerlo; además el TLS no verifica la identidad del equipo, solo que la IP sea local.
 - **Receptor web con long-poll** sobre el mismo servidor HTTP, sin recursos de internet. Costo: un hilo ocupado por cada navegador que espera.
 
 ## Compilar y probar
@@ -115,11 +115,10 @@ Stack: Kotlin 2.1.0, Jetpack Compose con Material 3 (BOM 2025.04.01), Room 2.7.1
 
 | Equipo | Estado |
 |---|---|
-| Philips 43PFG5102 / Saphi (DLNA) | Probado en el equipo real con versiones anteriores. Las últimas mejoras no se volvieron a probar ahí. |
+| Philips 43PFG5102 / Saphi (DLNA) | Probado en el televisor real. |
 | Kodi (DLNA) | Probado. |
-| Samsung 6 Series | Solo contra una TV virtual (`tools/virtual_tv.py`), no en un Samsung real. |
-| Samsung (Tizen), LG, Sony, Android TV / Google TV reales | No probado. |
-| Chromecast | No probado en un equipo real (solo tests automáticos). |
+| Chromecast | Probado en el equipo real. |
+| Samsung, LG, Sony, Android TV / Google TV | Sin modelos anotados todavía. El Samsung 6 Series de las capturas es una TV virtual de pruebas (`tools/virtual_tv.py`). |
 | Receptor web en televisores | No hay pruebas registradas. |
 
 Si la probás en otro equipo, contá cómo te fue (abajo).
