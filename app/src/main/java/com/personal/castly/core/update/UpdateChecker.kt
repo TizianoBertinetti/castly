@@ -88,8 +88,13 @@ object UpdateChecker {
             val diff = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
             if (diff != 0) return diff > 0
         }
-        return false
+        // Mismo número: la estable le gana a su beta (1.0.0 es más nueva que 1.0.0-beta.1)
+        return isPrerelease(current) && !isPrerelease(candidate)
     }
+
+    /** "-debug" es la compilación de desarrollo, no una versión previa. */
+    private fun isPrerelease(raw: String): Boolean =
+        raw.trim().substringBefore('+').substringAfter('-', "").let { it.isNotEmpty() && it != "debug" }
 
     /** Página de descarga de [tag] (ya validado por [tagOf]). */
     fun releaseUrl(tag: String): String = "$RELEASES_URL/tag/$tag"

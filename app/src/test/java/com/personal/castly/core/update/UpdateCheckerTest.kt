@@ -25,6 +25,10 @@ class UpdateCheckerTest {
         assertFalse(UpdateChecker.isNewer("v1.0.0", "1.0.0-debug"))
         assertFalse(UpdateChecker.isNewer("v0.9.0", "1.0.0"))
         assertFalse(UpdateChecker.isNewer("ultima", "1.0.0"))
+        // Quien tiene la beta se entera cuando sale la estable
+        assertTrue(UpdateChecker.isNewer("v1.0.0", "1.0.0-beta.1"))
+        assertFalse(UpdateChecker.isNewer("v1.0.0-beta.1", "1.0.0"))
+        assertFalse(UpdateChecker.isNewer("v1.0.0-beta.1", "1.0.0-beta.1"))
     }
 
     @Test
