@@ -1165,6 +1165,24 @@ class CastSessionEngineTest {
         assertNull(engine.failure.value)
     }
 
+    @Test
+    fun `pasar del espejo de pantalla a la cola no deja el espejo como video anterior`() = runBlocking {
+        val ep = VideoUrl("https://cdn/ep.m3u8", StreamType.HLS, title = "Ep")
+        val env = FakeCastEnvironment().apply { queue += ep }
+        val engine = newEngine(env)
+        engine.startScreenMirror(testDevice(), "Pantalla del teléfono", 720) { ScreenMirrorHub() }
+        awaitUntil { engine.sessionState.value.isCasting && !engine.sessionState.value.isBuffering }
+
+        engine.playNext()
+        awaitUntil { !engine.sessionState.value.isBuffering && engine.sessionState.value.videoTitle == "Ep" }
+
+        assertFalse(engine.sessionState.value.isScreenMirroring)
+        assertNull(engine.sessionState.value.previousVideoTitle)
+        engine.playPrevious()
+        assertEquals("Ep", engine.sessionState.value.videoTitle)
+        assertTrue(env.queue.isEmpty())
+    }
+
     private fun FakeCastEnvironment.sessionStateActiveOrPolled(engine: CastSessionEngine, expectedPos: Long): Boolean =
         engine.sessionState.value.isCasting && engine.sessionState.value.positionMs == expectedPos
 }

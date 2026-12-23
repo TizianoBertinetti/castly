@@ -485,7 +485,8 @@ internal class CastSessionEngine(
             val prevChoice = currentChoice
             val n = pickVideo() ?: return
             saveProgress()
-            if (prevVideo != null) {
+            // El espejo de pantalla no se puede retomar: volver a él exige otro permiso de captura
+            if (prevVideo != null && prevVideo.url != SCREEN_MIRROR_URI) {
                 rememberPreviousCastLocked(prevVideo, prevTitle, prevPositionMs, prevChoice)
             } else {
                 clearPreviousCastLocked()
