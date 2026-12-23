@@ -13,7 +13,8 @@ Abrís una página (o compartís un enlace desde otra app), le das play al video
 - Navegador con hasta 6 pestañas que detecta HLS (TS o fMP4, con AES-128), MPEG-DASH sin DRM, MP4 y MPEG-TS por WebSocket, y bloquea publicidad por dominio.
 - Resuelve por HTTP los videos de VK, Dailymotion y Vimeo, también al compartir un enlace desde otra app.
 - Envía a televisores DLNA/UPnP, a Chromecast y a un navegador cualquiera de la red (receptor web por QR o PIN).
-- Manda videos del teléfono (con subtítulos `.srt` o `.vtt`) y listas IPTV `.m3u` propias.
+- Deja elegir la calidad, el audio y los subtítulos que trae cada video, con preferencia por el español.
+- Manda videos del teléfono (con subtítulos `.srt`, `.vtt`, `.ass` o `.ttml`) y listas IPTV `.m3u` propias.
 - Espeja la pantalla del celular (720p o 540p, con audio interno opcional en Android 10 o superior).
 - Control remoto en la app y en la notificación, cola, historial para retomar, favoritos y temporizador de apagado.
 - Si un envío falla, arma un informe con tiempos de red, del origen y del televisor para ver dónde está el problema.
@@ -108,7 +109,7 @@ Stack: Kotlin 2.1.0, Jetpack Compose con Material 3 (BOM 2025.04.01), Room 2.7.1
 - Los videos del teléfono se mandan tal cual están (MP4, MKV, WebM, TS, MOV, AVI): que se vean depende del televisor.
 - Una sola sesión a la vez: no se puede mandar a dos televisores.
 - Chromecast no recibe el espejo de pantalla ni los streams por WebSocket. En los videos por WebSocket hay que dejar abierta la página de origen.
-- Los subtítulos (`.srt` y `.vtt`) no los muestran todos los televisores.
+- No todos los televisores muestran los subtítulos. Los de una transmisión en vivo no se mandan y los `.ass` pierden sus estilos.
 - Algunos celulares cortan el envío al apagar la pantalla: Ajustes › «Batería en segundo plano» › «Sin restricciones».
 
 ### Televisores y receptores probados
