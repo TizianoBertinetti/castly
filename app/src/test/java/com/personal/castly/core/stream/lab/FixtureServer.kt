@@ -41,7 +41,8 @@ class FixtureServer(private val root: File) : AutoCloseable {
 
     private fun handle(socket: Socket) = socket.use { s ->
         val reader = s.getInputStream().bufferedReader(Charsets.ISO_8859_1)
-        val path = reader.readLine().orEmpty().split(' ').getOrElse(1) { "/" }.substringBefore('?').trimStart('/')
+        // Una conexión que se cierra sin pedir nada no es un pedido
+        val path = (reader.readLine() ?: return@use).split(' ').getOrElse(1) { "/" }.substringBefore('?').trimStart('/')
         var range: String? = null
         while (true) {
             val line = reader.readLine() ?: break

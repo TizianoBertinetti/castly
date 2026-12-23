@@ -118,7 +118,7 @@ Stack: Kotlin 2.1.0, Jetpack Compose con Material 3 (BOM 2025.04.01), Room 2.7.1
 | Philips 43PFG5102 / Saphi (DLNA) | Probado en el televisor real. |
 | Kodi (DLNA) | Probado. |
 | Chromecast | Probado en el equipo real. |
-| Samsung, LG, Sony, Android TV / Google TV | Sin modelos anotados todavía. El Samsung 6 Series de las capturas es una TV virtual de pruebas (`tools/virtual_tv.py`). |
+| Samsung, LG, Sony, Android TV / Google TV | Sin modelos anotados todavía. El Samsung 6 Series que aparece en las pruebas es una TV virtual de pruebas (`tools/virtual_tv.py`). |
 | Receptor web en televisores | No hay pruebas registradas. |
 
 Si la probás en otro equipo, contá cómo te fue (abajo).

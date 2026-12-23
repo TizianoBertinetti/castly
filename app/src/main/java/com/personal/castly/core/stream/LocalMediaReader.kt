@@ -83,6 +83,10 @@ object LocalMediaReader {
         return queried ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /** true si [file] está adentro de alguna de [dirs], también a través de un enlace o de `..`. */
+    internal fun isInside(file: File, dirs: List<File>): Boolean =
+        runCatching { dirs.any { file.canonicalFile.startsWith(it.canonicalFile) } }.getOrDefault(true)
+
     /** Abre metadatos y acceso por rango a un video `content://` o `file://`; null si no se puede leer. */
     fun openMediaSource(context: Context, uriString: String): LocalMediaSource? {
         val uri = runCatching { uriString.toUri() }.getOrNull() ?: return null
@@ -91,6 +95,9 @@ object LocalMediaReader {
             uri.scheme.equals("file", ignoreCase = true) -> {
                 val path = uri.path ?: return null
                 val file = File(path).takeIf { it.isFile && it.canRead() && it.length() > 0L } ?: return null
+                // Otra app puede mandar la ruta que quiera: los datos propios (cookies, historial) nunca salen
+                val own = listOf(appContext.dataDir, appContext.createDeviceProtectedStorageContext().dataDir)
+                if (isInside(file, own)) return null
                 val name = file.name
                 val mime = mimeForExtension(name) ?: "video/mp4"
                 object : LocalMediaSource {
