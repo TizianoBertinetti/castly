@@ -39,7 +39,7 @@ Castly avisa cuando hay una versión nueva (un punto sobre «Ajustes»); se pued
 
 ## Primer uso
 
-1. Seguí o saltá la introducción.
+1. La primera vez, una visita guiada te señala en la app qué tocar y avanza sola a medida que lo hacés. Se puede saltar y repetir desde Ajustes › Ver la visita guiada.
 2. En Inicio, escribí una búsqueda o pegá la dirección de una página con video. También podés «Compartir» un enlace o un video desde otra app hacia Castly.
 3. Dale play al video en la página. Cuando aparezca la barra de videos detectados, tocá «Enviar al TV» y elegí tu equipo. Android puede pedir permiso de notificaciones: sirve para los controles en la pantalla bloqueada.
 4. Manejalo desde el control remoto de la app. Si el TV no aparece, está la ayuda en Ajustes › Ayuda.

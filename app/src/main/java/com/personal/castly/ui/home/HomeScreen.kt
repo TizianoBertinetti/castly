@@ -118,6 +118,8 @@ import com.personal.castly.ui.cast.WebReceiverSheet
 import com.personal.castly.ui.iptv.IptvSheet
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
+import com.personal.castly.ui.tour.TourTarget
+import com.personal.castly.ui.tour.tourTarget
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -619,7 +621,10 @@ private fun HomeHeader(
                 )
                 SplashText()
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.tourTarget(TourTarget.SOURCES)
+            ) {
                 Surface(
                     onClick = onOpenWebReceiver,
                     shape = CircleShape,
@@ -719,6 +724,7 @@ private fun SearchBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .tourTarget(TourTarget.SEARCH)
             .clip(CircleShape)
             .background(Castly.colors.field)
             .border(1.dp, Castly.colors.divider, CircleShape)

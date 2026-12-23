@@ -10,6 +10,7 @@ Primera versión pública.
 - Envío a televisores DLNA/UPnP y Chromecast, y a un navegador de la red local (receptor web por QR o PIN).
 - Videos del teléfono, listas IPTV `.m3u` propias, subtítulos, cola y control remoto.
 - Espejo de la pantalla del celular.
+- Visita guiada sobre la propia app en el primer uso, que se puede repetir desde Ajustes.
 - Aviso de versión nueva (se puede apagar).
 
 Limitaciones: no manda videos de YouTube ni contenido con DRM y no recodifica. Los equipos probados están en el README.

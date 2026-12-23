@@ -7,18 +7,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.sniffer.StreamType
@@ -28,14 +31,17 @@ import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.ui.browser.BrowserScreen
 import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.main.MainScreen
-import com.personal.castly.ui.onboarding.OnboardingScreen
+import com.personal.castly.ui.tour.LocalTour
+import com.personal.castly.ui.tour.TourOverlay
+import com.personal.castly.ui.tour.TourSeen
+import com.personal.castly.ui.tour.TourState
+import com.personal.castly.ui.tour.TourStep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Rutas de navegación de la app */
 object Routes {
     const val MAIN = "main"
-    const val ONBOARDING = "onboarding"
     const val BROWSER = "browser"
     const val BROWSER_URL_ARG = "url"
     const val BROWSER_WITH_URL = "$BROWSER?$BROWSER_URL_ARG={$BROWSER_URL_ARG}"
@@ -61,7 +67,22 @@ fun CastlyNavHost(
 ) {
     val context = LocalContext.current
     val onboardingCompleted by AppSettings.onboardingCompleted.collectAsStateWithLifecycle()
-    val startDestination = remember { if (AppSettings.onboardingCompleted.value) Routes.MAIN else Routes.ONBOARDING }
+    val currentEntry by navController.currentBackStackEntryAsState()
+    val route = currentEntry?.destination?.route
+
+    // La visita sigue en el mismo paso si se rota la pantalla o Android recrea la app
+    val tour = remember { TourState() }
+    var savedTourStep by rememberSaveable { mutableStateOf<String?>(null) }
+    var tourHandled by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (tourHandled) {
+            tour.restore(TourStep.entries.find { it.name == savedTourStep })
+        } else {
+            tourHandled = true
+            if (!onboardingCompleted) tour.start()
+        }
+        snapshotFlow { tour.step }.collect { savedTourStep = it?.name }
+    }
     var pendingSharedVideo by remember { mutableStateOf<VideoUrl?>(null) }
 
     // "Abrir directo en el navegador": el inicio queda debajo, así "atrás" vuelve a él.
@@ -80,7 +101,7 @@ fun CastlyNavHost(
         if (sharedUrl != null) {
             // Si ya había un navegador abierto se reemplaza: no se apilan dos WebViews
             navController.navigate(Routes.browser(sharedUrl)) {
-                popUpTo(if (onboardingCompleted) Routes.MAIN else Routes.ONBOARDING)
+                popUpTo(Routes.MAIN)
             }
             onSharedUrlOpened()
         }
@@ -112,49 +133,52 @@ fun CastlyNavHost(
         }
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = startDestination
-    ) {
-        composable(Routes.ONBOARDING) {
-            OnboardingScreen(
-                onFinish = {
-                    AppSettings.setOnboardingCompleted(true)
-                    navController.navigate(Routes.MAIN) {
-                        popUpTo(Routes.ONBOARDING) { inclusive = true }
-                        launchSingleTop = true
-                    }
-                }
-            )
-        }
-
-        composable(
-            route = Routes.MAIN,
-            exitTransition = { slideOutHorizontally(tween(240)) { -it / 4 } + fadeOut(tween(180)) },
-            popEnterTransition = { slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200)) }
+    CompositionLocalProvider(LocalTour provides tour) {
+        NavHost(
+            navController = navController,
+            startDestination = Routes.MAIN
         ) {
-            MainScreen(onOpenUrl = { url -> navController.navigate(Routes.browser(url)) })
-        }
+            composable(
+                route = Routes.MAIN,
+                exitTransition = { slideOutHorizontally(tween(240)) { -it / 4 } + fadeOut(tween(180)) },
+                popEnterTransition = { slideInHorizontally(tween(240)) { -it / 4 } + fadeIn(tween(200)) }
+            ) {
+                MainScreen(onOpenUrl = { url -> navController.navigate(Routes.browser(url)) })
+            }
 
-        composable(
-            route = Routes.BROWSER_WITH_URL,
-            arguments = listOf(
-                navArgument(Routes.BROWSER_URL_ARG) {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                }
-            ),
-            enterTransition = { slideInHorizontally(tween(260)) { it / 2 } + fadeIn(tween(200)) },
-            popExitTransition = { slideOutHorizontally(tween(240)) { it / 2 } + fadeOut(tween(180)) }
-        ) { backStackEntry ->
-            val url = backStackEntry.arguments?.getString(Routes.BROWSER_URL_ARG)
+            composable(
+                route = Routes.BROWSER_WITH_URL,
+                arguments = listOf(
+                    navArgument(Routes.BROWSER_URL_ARG) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    }
+                ),
+                enterTransition = { slideInHorizontally(tween(260)) { it / 2 } + fadeIn(tween(200)) },
+                popExitTransition = { slideOutHorizontally(tween(240)) { it / 2 } + fadeOut(tween(180)) }
+            ) { backStackEntry ->
+                val url = backStackEntry.arguments?.getString(Routes.BROWSER_URL_ARG)
 
-            BrowserScreen(
-                initialUrl = url,
-                onNavigateUp = { navController.navigateUp() }
-            )
+                BrowserScreen(
+                    initialUrl = url,
+                    onNavigateUp = { navController.navigateUp() }
+                )
+            }
         }
+    }
+
+    if (tour.step != null) {
+        val session by CastManager.sessionState.collectAsStateWithLifecycle()
+        val atHome = route == Routes.MAIN
+        val seen = TourSeen(
+            browserOpen = route == Routes.BROWSER_WITH_URL,
+            videoFound = tour.videoFound,
+            casting = session.isCasting,
+            barTapped = tour.barTapped
+        )
+        LaunchedEffect(seen, tour.step) { if (route != null) tour.update(seen) }
+        TourOverlay(tour = tour, atHome = atHome)
     }
 
     pendingSharedVideo?.let { sharedVideo ->

@@ -47,6 +47,10 @@ import com.personal.castly.ui.components.MiniPlayer
 import com.personal.castly.ui.home.HomeScreen
 import com.personal.castly.ui.settings.SettingsScreen
 import com.personal.castly.ui.theme.Castly
+import com.personal.castly.ui.tour.LocalTour
+import com.personal.castly.ui.tour.TourStep
+import com.personal.castly.ui.tour.TourTarget
+import com.personal.castly.ui.tour.tourTarget
 import kotlinx.coroutines.launch
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
@@ -64,6 +68,11 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
     var tab by rememberSaveable { mutableStateOf(MainTab.INICIO) }
     var showRemote by remember { mutableStateOf(false) }
     var showChangeTv by remember { mutableStateOf(false) }
+    val tour = LocalTour.current
+    LaunchedEffect(tour.step) {
+        // Lo que señala la visita está en Inicio (se puede empezar desde Ajustes)
+        if (tour.step in listOf(TourStep.WIFI, TourStep.SEARCH, TourStep.SOURCES)) tab = MainTab.INICIO
+    }
     val newVersion by UpdateChecker.newVersion.collectAsStateWithLifecycle()
     val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
     val castFailure by CastManager.failure.collectAsStateWithLifecycle()
@@ -94,7 +103,11 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
                         sessionState = castSession,
                         onPlayPause = { if (castSession.isPlaying) CastManager.pause() else CastManager.play() },
                         onStop = { CastManager.stop() },
-                        onClick = { showRemote = true }
+                        onClick = {
+                            tour.onBarTapped()
+                            showRemote = true
+                        },
+                        modifier = Modifier.tourTarget(TourTarget.MINI_PLAYER)
                     )
                 }
                 HorizontalDivider(thickness = 1.dp, color = Castly.colors.divider)

@@ -131,6 +131,9 @@ import com.personal.castly.ui.cast.RemoteControlSheet
 import com.personal.castly.ui.components.MiniPlayer
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
+import com.personal.castly.ui.tour.LocalTour
+import com.personal.castly.ui.tour.TourTarget
+import com.personal.castly.ui.tour.tourTarget
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -254,6 +257,11 @@ fun BrowserScreen(
     LaunchedEffect(castFailure) {
         if (castFailure != null) showRemoteSheet = false
     }
+    val tour = LocalTour.current
+    DisposableEffect(tour) {
+        onDispose { tour.videoFound = false }
+    }
+    LaunchedEffect(detectedVideo != null) { tour.videoFound = detectedVideo != null }
     var showRequestLog by remember { mutableStateOf(false) }
     val diagnostics by AppSettings.diagnosticsMode.collectAsStateWithLifecycle()
     LaunchedEffect(diagnostics) { RequestLog.enabled = diagnostics }
@@ -613,7 +621,8 @@ fun BrowserScreen(
 
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.align(Alignment.BottomCenter)
+                // La tarjeta de la visita va abajo: los avisos pasan arriba para que se lean
+                modifier = Modifier.align(if (tour.step == null) Alignment.BottomCenter else Alignment.TopCenter)
             )
         }
 
@@ -622,7 +631,11 @@ fun BrowserScreen(
                 sessionState = castSession,
                 onPlayPause = { if (castSession.isPlaying) CastManager.pause() else CastManager.play() },
                 onStop = { CastManager.stop() },
-                onClick = { showRemoteSheet = true }
+                onClick = {
+                    tour.onBarTapped()
+                    showRemoteSheet = true
+                },
+                modifier = Modifier.tourTarget(TourTarget.MINI_PLAYER)
             )
         }
 
@@ -935,7 +948,8 @@ private fun VideoDetectedDockedBar(
                     onClick = onCastOrQueue,
                     enabled = !checkingTv || isCasting,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.tourTarget(TourTarget.SEND)
                 ) {
                     when {
                         isCasting -> {
@@ -1032,7 +1046,7 @@ private fun BrowserBottomBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (!isEditingUrl) {
-                IconButton(onClick = onHome) {
+                IconButton(onClick = onHome, modifier = Modifier.tourTarget(TourTarget.HOME_BUTTON)) {
                     Icon(Icons.Default.Home, contentDescription = "Inicio", tint = MaterialTheme.colorScheme.onSurface)
                 }
                 IconButton(onClick = onBack, enabled = canGoBack) {

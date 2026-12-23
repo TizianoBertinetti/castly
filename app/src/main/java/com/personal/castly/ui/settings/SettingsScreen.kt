@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -110,6 +111,7 @@ import com.personal.castly.data.settings.SearchEngine
 import com.personal.castly.data.settings.UiScale
 import com.personal.castly.ui.cast.shareReport
 import com.personal.castly.ui.theme.Castly
+import com.personal.castly.ui.tour.LocalTour
 import com.personal.castly.ui.theme.ColonBlack
 import com.personal.castly.ui.theme.ColonRed
 import com.personal.castly.ui.theme.DarkPalette
@@ -126,6 +128,7 @@ fun SettingsScreen(
     onShowSnackbar: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val tour = LocalTour.current
     val openBrowserOnStart by AppSettings.openBrowserOnStart.collectAsStateWithLifecycle()
     val searchEngine by AppSettings.searchEngine.collectAsStateWithLifecycle()
     val adBlockEnabled by AppSettings.adBlockEnabled.collectAsStateWithLifecycle()
@@ -354,6 +357,13 @@ fun SettingsScreen(
                     scope.launch(Dispatchers.IO) { UpdateChecker.check() }
                 },
                 leadingIcon = Icons.Default.SystemUpdate
+            )
+            GroupDivider()
+            ClickRow(
+                title = "Ver la visita guiada",
+                subtitle = "Te señala en la app qué tocar para mandar un video",
+                onClick = tour::start,
+                leadingIcon = Icons.Default.TouchApp
             )
             GroupDivider()
             ClickRow(
