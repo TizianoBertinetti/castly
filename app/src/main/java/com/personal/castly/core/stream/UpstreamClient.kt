@@ -109,6 +109,7 @@ class UpstreamClient(
                 .readTimeout(20, TimeUnit.SECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .addInterceptor(InlinePlaylists.interceptor)
                 .build()
         }
 

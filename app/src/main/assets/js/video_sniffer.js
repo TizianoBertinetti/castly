@@ -24,7 +24,10 @@
  * AndroidBridge.onHlsDetected(url, frameUrl) para playlists reconocidos por contenido,
  * AndroidBridge.onMediaSource(url, frameUrl) para el src de un <video> y
  * AndroidBridge.onAudioSource(url, frameUrl) para el de un <audio> y
- * AndroidBridge.onSubtitleSource(url, lang, label) para los <track> de subtítulos,
+ * AndroidBridge.onSubtitleSource(url, lang, label) para los subtítulos de un <track>, de la
+ *   configuración del player o reconocidos por contenido,
+ * AndroidBridge.onSubtitleDiscarded(url) para un .vtt que resultó ser de miniaturas,
+ * AndroidBridge.onInlinePlaylist(text, frameUrl, report) para un playlist HLS armado en memoria,
  * AndroidBridge.onWebSocketStream(url, frameUrl) para un WebSocket que trae MPEG-TS,
  * AndroidBridge.onWebSocketData(url, base64) con sus datos cuando isRelaying(url) y
  * AndroidBridge.onUnsupportedPlayer(kind, url) para un video que no se puede mandar.
@@ -66,9 +69,11 @@
         /\.m3u8(\/|$)/i,
         /\.mpd(\/|$)/i,
         /\.mp4(\/|$)/i,
-        /\/hls\//i,
-        /\/dash\//i,
+        // En esas carpetas también hay .js, .css e imágenes: solo lo que no tiene extensión
+        /\/(hls|dash)\/(.*\/)?[^\/.]+$/i,
     ];
+    // Pedazos de un MP4 cortado ("init.mp4", "seg-12-v1.mp4"): el video es el manifiesto que los nombra
+    const MP4_PIECE = /\/(init([-_.]?(stream|video|audio)?[-_]?\w{0,4})?|(seg|segment|chunk|frag|fragment)[-_.]?\d+([-_.][^\/]*)?)\.mp4$/i;
 
     function isVideoUrl(url) {
         if (!url || typeof url !== 'string') return false;
@@ -79,7 +84,7 @@
         } catch (e) {
             return false;
         }
-        return VIDEO_PATTERNS.some(pattern => pattern.test(path));
+        return VIDEO_PATTERNS.some(pattern => pattern.test(path)) && !MP4_PIECE.test(path);
     }
 
     /** Los players suelen usar rutas relativas: el TV necesita la URL absoluta. */
@@ -123,7 +128,12 @@
     /** src de un <video> (o de un <source> dentro de uno): se reporta sin importar la extensión. */
     function reportMediaSource(url) {
         url = urlOf(url);
-        if (!url || typeof url !== 'string' || url.startsWith('blob:') || url.startsWith('data:')) return;
+        if (!url || typeof url !== 'string') return;
+        if (/^data:(application|audio)\/(vnd\.apple\.|x-)?mpegurl/i.test(url)) {
+            readInMemory(url).then(function(text) { reportInlinePlaylist(text, url); }).catch(function() {});
+            return;
+        }
+        if (url.startsWith('blob:') || url.startsWith('data:')) return;
         const absolute = toAbsolute(url);
         if (!absolute || !absolute.startsWith('http') || reported.has(absolute)) return;
         reported.add(absolute);
@@ -178,10 +188,120 @@
         bridge('onDashDetected', absolute);
     }
 
+    // ── Playlists armados en memoria ─────────────────────────────────────────
+    // Algunos players bajan un JSON con las direcciones y arman el .m3u8 ahí mismo, en un blob: o
+    // data: que solo existe en la página. Se le pasa el texto al celular, que lo guarda y lo sirve.
+    const MAX_INLINE_CHARS = 2000000;
+    const MAX_INLINE_CHILDREN = 20;
+    const inlineSeen = new Set();
+    /** blob: que nombra un master ya visto: son sus calidades, no otros videos. */
+    const inlineChildren = new Set();
+
+    function isInMemory(url) {
+        return typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'));
+    }
+
+    function readInMemory(url) {
+        return origFetch ? origFetch.call(window, url).then(function(r) { return r.text(); }) : Promise.reject();
+    }
+
+    function sendInline(text, report) {
+        try {
+            if (window.AndroidBridge && window.AndroidBridge.onInlinePlaylist) {
+                return window.AndroidBridge.onInlinePlaylist(text, window.location.href, report) || '';
+            }
+        } catch (e) {}
+        return '';
+    }
+
+    function reportInlinePlaylist(text, url) {
+        if (inlineChildren.has(url)) return;
+        if (!startsWithM3u(text) || text.length > MAX_INLINE_CHARS || inlineSeen.has(text)) return;
+        // Un vivo lo va rearmando la página: guardado quedaría congelado
+        if (text.indexOf('#EXT-X-STREAM-INF') < 0 && text.indexOf('#EXT-X-ENDLIST') < 0) return;
+        inlineSeen.add(text);
+        // Un master que nombra otros playlists en memoria: primero se guardan esos
+        const children = Array.from(new Set(text.match(/blob:[^"\s]+/g) || []));
+        if (!children.length) {
+            sendInline(text, true);
+            return;
+        }
+        children.forEach(function(child) { inlineChildren.add(child); });
+        if (children.length > MAX_INLINE_CHILDREN) return;
+        Promise.all(children.map(function(child) {
+            return readInMemory(child).then(function(body) {
+                if (body.indexOf('#EXT-X-ENDLIST') < 0) return [child, ''];
+                return [child, sendInline(body, false)];
+            });
+        })).then(function(saved) {
+            if (saved.some(function(pair) { return !pair[1]; })) return;
+            let whole = text;
+            saved.forEach(function(pair) { whole = whole.split(pair[0]).join(pair[1]); });
+            sendInline(whole, true);
+        }).catch(function() {});
+    }
+
+    // ── Subtítulos ───────────────────────────────────────────────────────────
+    const SUBTITLE_FILE = /\.(vtt|webvtt|srt|ass|ssa|ttml|dfxp)$/i;
+    const subtitlesReported = new Set();
+
+    function reportSubtitle(url, lang, label) {
+        const absolute = toAbsolute(url);
+        if (!absolute || !absolute.startsWith('http')) return;
+        const key = absolute + '|' + (lang || '') + '|' + (label || '');
+        if (subtitlesReported.has(key) || subtitlesReported.size > 200) return;
+        subtitlesReported.add(key);
+        try {
+            if (window.AndroidBridge && window.AndroidBridge.onSubtitleSource) {
+                window.AndroidBridge.onSubtitleSource(absolute, lang || '', label || '');
+            }
+        } catch (e) {
+            // AndroidBridge no disponible
+        }
+    }
+
+    /** Valor de una clave en un objeto de JSON o de JavaScript: "file": "x", file: 'x'. */
+    function fieldOf(object, names) {
+        const match = object.match(new RegExp('(?:^|[{,\\s"\'])(?:' + names + ')["\']?\\s*:\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i'));
+        return match ? (match[1] || match[2] || '') : '';
+    }
+
+    /** Las pistas de la configuración de un player: {file: "es.vtt", label: "Español", kind: "captions"}. */
+    function reportTracksInText(text) {
+        if (!/\.(vtt|srt|ass|ssa|ttml|dfxp)\b/i.test(text)) return;
+        const objects = text.match(/\{[^{}]{1,2000}\}/g) || [];
+        objects.forEach(function(object) {
+            const file = fieldOf(object, 'file|src|url|link|path|vtt|srt');
+            if (!file || !SUBTITLE_FILE.test(file.split(/[?#]/)[0])) return;
+            if (/thumb|sprite|storyboard|preview|metadata|chapters/i.test(fieldOf(object, 'kind|type') + ' ' + file.split(/[?#]/)[0].split('/').pop())) return;
+            reportSubtitle(file, fieldOf(object, 'srclang|lang|language|code|locale'), decodeEscapes(fieldOf(object, 'label|name|title')));
+        });
+    }
+
+    function decodeEscapes(text) {
+        return text.replace(/\\u([0-9a-f]{4})/gi, function(_, code) { return String.fromCharCode(parseInt(code, 16)); });
+    }
+
+    /** Un WebVTT reconocido por contenido. true si lo era, aunque no sirva como subtítulos. */
+    function reportVttResponse(url, text) {
+        if (typeof text !== 'string' || !/^\uFEFF?\s*WEBVTT/.test(text.slice(0, 64))) return false;
+        const absolute = toAbsolute(urlOf(url));
+        if (!absolute || !absolute.startsWith('http')) return true;
+        if (/#xywh=|\.(jpe?g|png|webp)\s*(\n|$)/i.test(text.slice(0, 2000))) {
+            // Las miniaturas de la barra también vienen en WebVTT
+            bridge('onSubtitleDiscarded', absolute);
+        } else if (text.indexOf('X-TIMESTAMP-MAP') < 0 && !/(seg|chunk|frag)[^/]*$|\d{3,}\.(web)?vtt$/i.test(absolute.split(/[?#]/)[0])) {
+            // Los pedazos de un HLS no: esa pista sale del playlist
+            reportSubtitle(absolute, '', '');
+        }
+        return true;
+    }
+
     function reportUrlsInText(text) {
         if (!text || text.length > 200000) return; // Evitar procesar respuestas enormes
         // JSON suele escapar las barras: "https:\/\/cdn\/video.m3u8"
         const unescaped = text.split('\\/').join('/');
+        reportTracksInText(unescaped);
         const matches = unescaped.match(/https?:\/\/[^"'\s\\<>]+/g) || [];
         matches.filter(isVideoUrl).forEach(reportUrl);
     }
@@ -310,6 +430,10 @@
 
     function inspectFetchResponse(response, requestUrl) {
         const url = response.url || requestUrl;
+        if (isInMemory(url)) {
+            response.clone().text().then(function(text) { reportInlinePlaylist(text, url); }).catch(function() {});
+            return;
+        }
         const contentType = (response.headers.get('content-type') || '').toLowerCase();
         if (contentType.includes('mpegurl')) {
             reportHlsResponse(url);
@@ -323,12 +447,12 @@
         const rawLength = response.headers.get('content-length');
         const length = rawLength ? parseInt(rawLength, 10) : NaN;
 
-        if ((contentType.includes('json') || contentType.includes('xml') || contentType.includes('text/plain')) && (Number.isNaN(length) || length < MAX_INSPECT_BYTES)) {
+        if ((contentType.includes('json') || contentType.includes('xml') || contentType.includes('text/plain') || contentType.includes('vtt')) && (Number.isNaN(length) || length < MAX_INSPECT_BYTES)) {
             // Puede ser un playlist/MPD con Content-Type de texto/xml o un JSON con la URL del video
             readCappedText(response.clone(), MAX_INSPECT_BYTES).then(function(text) {
                 if (startsWithM3u(text)) reportHlsResponse(url);
                 else if (startsWithMpd(text)) reportDashResponse(url);
-                else reportUrlsInText(text);
+                else if (!reportVttResponse(url, text)) reportUrlsInText(text);
             }).catch(function() {});
             return;
         }
@@ -341,6 +465,7 @@
                 );
                 if (bytesStartWithM3u(slice)) reportHlsResponse(url);
                 else if (bytesStartWithMpd(slice)) reportDashResponse(url);
+                else reportVttResponse(url, new TextDecoder().decode(slice));
             }
             reader.cancel().catch(function() {});
         }).catch(function() {});
@@ -354,6 +479,13 @@
             const meta = xhrMeta.get(this);
             const contentType = (this.getResponseHeader('content-type') || '').toLowerCase();
             const finalUrl = this.responseURL || (meta && meta.requestUrl);
+            if (isInMemory(finalUrl)) {
+                if (this.responseType === '' || this.responseType === 'text') reportInlinePlaylist(this.responseText, finalUrl);
+                else if (this.responseType === 'arraybuffer' && this.response && bytesStartWithM3u(this.response)) {
+                    reportInlinePlaylist(new TextDecoder().decode(this.response), finalUrl);
+                }
+                return;
+            }
             if (contentType.includes('mpegurl')) {
                 reportHlsResponse(finalUrl);
             } else if (contentType.includes('dash+xml')) {
@@ -362,7 +494,7 @@
                 const text = this.responseText;
                 if (startsWithM3u(text)) reportHlsResponse(finalUrl);
                 else if (startsWithMpd(text)) reportDashResponse(finalUrl);
-                else if (!isSurelyMedia(contentType)) reportUrlsInText(text);
+                else if (!reportVttResponse(finalUrl, text) && !isSurelyMedia(contentType)) reportUrlsInText(text);
             } else if (this.responseType === 'json' && this.response && !isSurelyMedia(contentType)) {
                 reportUrlsInText(JSON.stringify(this.response));
             } else if (this.responseType === 'document' && this.responseXML && this.responseXML.documentElement) {
@@ -372,6 +504,7 @@
             } else if (this.responseType === 'arraybuffer' && this.response && !isSurelyMedia(contentType)) {
                 if (bytesStartWithM3u(this.response)) reportHlsResponse(finalUrl);
                 else if (bytesStartWithMpd(this.response)) reportDashResponse(finalUrl);
+                else if (this.response.byteLength < MAX_INSPECT_BYTES) reportVttResponse(finalUrl, new TextDecoder().decode(this.response));
             }
         } catch (e) {}
     }
@@ -521,6 +654,12 @@
     // nuestros ganchos (p.ej. el de un iframe limpio) y al <audio src> escrito en el HTML.
     function reportElement(el) {
         if (el.nodeName === 'TRACK') return reportTrack(el);
+        if (el.nodeName === 'SCRIPT') {
+            // La configuración del player suele estar escrita en la página
+            const code = el.src ? '' : el.textContent;
+            if (code && code.length <= 200000) reportTracksInText(code.split('\\/').join('/'));
+            return;
+        }
         if (el.nodeName !== 'VIDEO' && el.nodeName !== 'AUDIO' && el.nodeName !== 'SOURCE') return;
         reportElementSource(el, el.getAttribute('src'));
     }
@@ -531,13 +670,7 @@
         if (kind !== 'subtitles' && kind !== 'captions') return;
         const src = el.getAttribute('src');
         if (!src || src.indexOf('blob:') === 0 || src.indexOf('data:') === 0) return;
-        try {
-            if (window.AndroidBridge && window.AndroidBridge.onSubtitleSource) {
-                window.AndroidBridge.onSubtitleSource(toAbsolute(src), el.getAttribute('srclang') || '', el.getAttribute('label') || '');
-            }
-        } catch (e) {
-            // AndroidBridge no disponible
-        }
+        reportSubtitle(src, el.getAttribute('srclang'), el.getAttribute('label'));
     }
 
     const observer = new MutationObserver(function(mutations) {
@@ -549,7 +682,7 @@
             mutation.addedNodes.forEach(function(node) {
                 reportElement(node);
                 // Buscar <video>/<audio> dentro del nodo añadido
-                if (node.querySelectorAll) node.querySelectorAll('video, audio, source, track').forEach(reportElement);
+                if (node.querySelectorAll) node.querySelectorAll('video, audio, source, track, script').forEach(reportElement);
             });
         });
     });
@@ -559,7 +692,7 @@
         const root = document.documentElement;
         if (!root) return false;
         observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
-        root.querySelectorAll('video, audio, source, track').forEach(reportElement);
+        root.querySelectorAll('video, audio, source, track, script').forEach(reportElement);
         return true;
     }
     if (!startObserving()) {

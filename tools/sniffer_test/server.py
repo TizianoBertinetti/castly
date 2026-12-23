@@ -12,6 +12,12 @@ ROUTES = {
     "/seg.ts": ("video/mp2t", b"\x47" + b"\x00" * 1000),
     "/data.json": ("application/json", json.dumps({"file": "https://cdn.example.com/live/canal.m3u8"}).replace("/", "\/").encode()),
     "/normal.m3u8": ("application/vnd.apple.mpegurl", M3U),
+    "/texto/8841": ("application/octet-stream", "WEBVTT\n\n00:01.000 --> 00:02.000\nHola\n".encode()),
+    "/texto/barra": ("text/plain", b"WEBVTT\n\n00:00.000 --> 00:05.000\ntira.jpg#xywh=0,0,160,90\n"),
+    "/tracks.json": ("application/json", json.dumps({"tracks": [{"file": "https://cdn.example.com/lat.vtt", "label": "Español latino", "kind": "captions"}]}).replace("/", "\\/").encode()),
+    "/libs/hls/hls.min.js": ("text/javascript", b"var x;"),
+    "/peli/init.mp4": ("video/mp4", b"x"),
+    "/peli/seg-3-v1.mp4": ("video/mp4", b"x"),
     "/pagina.html": ("text/html", b"<html>hola</html>"),
     # MP4 servido como .bin (el destino real de los /p.php?v=… de pelisserieshoy es MediaFire)
     "/pelicula.bin": ("video/mp4", b"\x00\x00\x00\x20ftypmp42" + b"\x00" * 1000),

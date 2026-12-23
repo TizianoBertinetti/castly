@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.castly.core.stream.InlinePlaylists
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
@@ -680,17 +681,18 @@ internal fun streamBadgeLabel(type: StreamType): String = when (type) {
 
 private fun readableStreamTitle(video: VideoUrl): String {
     video.title?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("http") }?.let { return it }
+    if (InlinePlaylists.isInline(video.url)) return "Video de la página"
     val clean = video.url.substringBefore('?').substringBefore('#')
     val last = clean.substringAfterLast('/').trim()
     return last.ifEmpty { clean }
 }
 
 private fun readableStreamOrigin(video: VideoUrl): String {
-    val streamHost = hostOf(video.url)
+    val streamHost = if (InlinePlaylists.isInline(video.url)) null else hostOf(video.url)
     val frameHost = video.sourceFrame?.takeIf { it.startsWith("http", ignoreCase = true) }?.let(::hostOf)
     return listOfNotNull(
         streamHost,
-        frameHost?.takeIf { it != streamHost }?.let { "en $it" }
+        frameHost?.takeIf { it != streamHost }?.let { if (streamHost == null) it else "en $it" }
     ).joinToString(" · ").ifEmpty { video.displayUrl }
 }
 

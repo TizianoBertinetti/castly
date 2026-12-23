@@ -38,6 +38,34 @@ class VideoUrlDetectionTest {
         assertFalse(detected("https://embed.example.com/player?file=https://cdn.example.com/video.mp4"))
     }
 
+    /** En las carpetas /hls/ y /dash/ también viven la librería del player, imágenes y paneles. */
+    @Test
+    fun filesInsideStreamFolders() {
+        listOf("libs/hls/hls.min.js", "hls/poster.jpg", "assets/dash/main.css", "dash/config.json", "dash/").forEach {
+            assertFalse(it, detected("https://cdn.example.com/$it"))
+        }
+        assertTrue(detected("https://cdn.example.com/hls/v1.2/master"))
+        assertTrue(detected("https://cdn.example.com/hls/v1/master.m3u8"))
+    }
+
+    /** Los pedazos de un MP4 cortado no son el video: lo es el manifiesto. */
+    @Test
+    fun fragmentedMp4PiecesAreNotTheVideo() {
+        listOf("init.mp4", "init-v1.mp4", "init_0.mp4", "init-stream0.mp4", "seg-12-v1-a1.mp4", "chunk_7.mp4", "segment3.mp4").forEach {
+            assertFalse(it, detected("https://cdn.example.com/peli/$it"))
+        }
+        listOf("peli.mp4", "segmento-final.mp4", "initiative.mp4", "chunky.mp4", "fragmentos.mp4").forEach {
+            assertTrue(it, detected("https://cdn.example.com/peli/$it"))
+        }
+    }
+
+    @Test
+    fun subtitleFiles() {
+        assertTrue(VideoSnifferClient.isSubtitleUrl("https://cdn.example.com/es.ass?x=1"))
+        assertTrue(VideoSnifferClient.isSubtitleUrl("https://cdn.example.com/es.ttml"))
+        assertFalse(VideoSnifferClient.isSubtitleUrl("https://cdn.example.com/thumbnails.vtt"))
+    }
+
     @Test
     fun thumbnailsAndPagesAreNotVideo() {
         assertFalse(detected("https://cdn.example.com/thumbs/video.mp4.jpg"))

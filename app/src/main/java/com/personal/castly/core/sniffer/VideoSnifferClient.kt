@@ -11,6 +11,7 @@ import androidx.webkit.ServiceWorkerClientCompat
 import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.personal.castly.core.stream.InlinePlaylists
 import com.personal.castly.core.adblocker.AdBlockEngine
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.core.stream.PageRelay
@@ -39,8 +40,10 @@ class VideoSnifferClient(
     private val onPageStateChanged: (PageState) -> Unit,
     /** La página reprodujo esta URL en un <audio>: si se había tomado como el video, no lo era. */
     private val onAudioOnly: (String) -> Unit = {},
-    /** Subtítulos que cargó el player (un <track> o un pedido .vtt/.srt). */
+    /** Subtítulos que cargó el player (un <track>, su configuración o un pedido .vtt/.srt). */
     private val onSubtitleDetected: (SubtitleTrack) -> Unit = {},
+    /** El .vtt que se había tomado como subtítulos trae las miniaturas de la barra. */
+    private val onSubtitleDiscarded: (String) -> Unit = {},
     /** El player trae el video de una forma que no se puede mandar (p.ej. un WebSocket sin MPEG-TS). */
     private val onUnsupportedPlayer: () -> Unit = {},
     /** El proceso de render del WebView se cayó (C-7): la pantalla arma uno nuevo en la URL que se pasa. */
@@ -78,7 +81,11 @@ class VideoSnifferClient(
          * la URL y "manifest" a secas matchea manifest.json/site.webmanifest de cualquier sitio.
          */
         private val VIDEO_EXTENSION = Regex("""\.(m3u8|mpd|mp4)(/|$)""")
-        private val VIDEO_DIRECTORIES = listOf("/hls/", "/dash/")
+        /** En una carpeta /hls/ o /dash/, solo lo que no tiene extensión: ahí también hay .js, .css e imágenes. */
+        private val VIDEO_DIRECTORY = Regex("""/(hls|dash)/(.*/)?[^/.]+$""")
+        /** Pedazos de un MP4 cortado ("init.mp4", "seg-12-v1.mp4"): el video es el manifiesto que los nombra. */
+        private val MP4_PIECE = Regex("""/(init([-_.]?(stream|video|audio)?[-_]?\w{0,4})?|(seg|segment|chunk|frag|fragment)[-_.]?\d+([-_.][^/]*)?)\.mp4$""")
+        private val SUBTITLE_EXTENSIONS = listOf(".vtt", ".webvtt", ".srt", ".ass", ".ssa", ".ttml", ".dfxp")
 
         private const val MAX_AUDIO_SOURCES = 200
 
@@ -100,12 +107,12 @@ class VideoSnifferClient(
         }
 
         /**
-         * Un archivo de subtítulos suelto (.vtt/.srt). No los pedazos de un HLS de subtítulos
+         * Un archivo de subtítulos suelto (.vtt, .srt, .ass, .ttml). No los pedazos de un HLS de subtítulos
          * (esos se toman del master) ni las miniaturas de la barra, que también vienen en .vtt.
          */
         internal fun isSubtitleUrl(url: String): Boolean {
             val path = url.substringBefore('?').substringBefore('#').lowercase()
-            if (!path.endsWith(".vtt") && !path.endsWith(".srt") && !path.endsWith(".webvtt")) return false
+            if (SUBTITLE_EXTENSIONS.none { path.endsWith(it) }) return false
             val name = path.substringAfterLast('/')
             return listOf("thumb", "sprite", "preview", "storyboard", "seg", "chunk", "fragment").none { it in name }
         }
@@ -117,7 +124,7 @@ class VideoSnifferClient(
          */
         internal fun isVideoUrl(url: String): Boolean {
             val path = pathOf(url)
-            return VIDEO_EXTENSION.containsMatchIn(path) || VIDEO_DIRECTORIES.any { it in path }
+            return (VIDEO_EXTENSION.containsMatchIn(path) && !MP4_PIECE.containsMatchIn(path)) || VIDEO_DIRECTORY.containsMatchIn(path)
         }
 
         internal fun detectStreamType(url: String): StreamType {
@@ -265,6 +272,27 @@ class VideoSnifferClient(
             Log.d(TAG, "JS Bridge detectó subtítulos: $url ($language, $label)")
             RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, note = "subtítulos ${language.orEmpty()}"))
             onSubtitleDetected(SubtitleTrack(url, language?.ifBlank { null }, label?.ifBlank { null }))
+        }
+
+        @JavascriptInterface
+        fun onSubtitleDiscarded(url: String) {
+            RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, note = "miniaturas de la barra, no son subtítulos"))
+            this@VideoSnifferClient.onSubtitleDiscarded.invoke(url)
+        }
+
+        /**
+         * Playlist HLS que la página armó en memoria (ver [InlinePlaylists]). Devuelve la dirección
+         * con la que quedó guardado, o "" si no sirve; con [report] además se avisa como video.
+         */
+        @JavascriptInterface
+        fun onInlinePlaylist(text: String, sourceFrame: String?, report: Boolean): String {
+            val url = InlinePlaylists.register(text) ?: return ""
+            if (report) {
+                Log.d(TAG, "JS Bridge detectó un playlist armado en memoria (frame: $sourceFrame)")
+                RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, detected = true, note = "HLS armado en memoria"))
+                onVideoDetected(VideoUrl(url = url, type = StreamType.HLS, sourceFrame = sourceFrame))
+            }
+            return url
         }
 
         /** src de un <audio> (p.ej. música de fondo de un sitio, un .mp4): nunca es el video. */

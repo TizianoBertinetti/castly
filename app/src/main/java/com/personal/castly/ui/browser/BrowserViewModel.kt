@@ -291,11 +291,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val tab = tabManager.tab(tabId) ?: return@launch
             val known = tab.pageSubtitles.containsKey(track.url)
-            // El <track> trae idioma y nombre: gana sobre el mismo archivo visto en la red
-            if ((!known && tab.pageSubtitles.size < MAX_PAGE_SUBTITLES) || (known && track.language != null)) {
+            // El <track> o la configuración del player traen idioma o nombre: ganan sobre el mismo archivo visto en la red
+            if ((!known && tab.pageSubtitles.size < MAX_PAGE_SUBTITLES) || (known && (track.language != null || track.label != null))) {
                 tab.pageSubtitles[track.url] = track
             }
         }
+    }
+
+    fun onSubtitleDiscarded(tabId: String, url: String) {
+        viewModelScope.launch { tabManager.tab(tabId)?.pageSubtitles?.remove(url) }
     }
 
     fun onVideoDetected(tabId: String, videoUrl: VideoUrl, tabUserAgent: String? = null) {

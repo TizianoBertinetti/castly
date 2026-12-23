@@ -6,10 +6,16 @@ window.AndroidBridge = {
   onHlsDetected: (u, f) => __calls.push(["hls", u]),
   onMediaSource: (u, f) => __calls.push(["media", u]),
   onAudioSource: (u, f) => __calls.push(["audio", u]),
+  onSubtitleSource: (u, l, n) => __calls.push(["sub", u + " " + l + " " + n]),
+  onSubtitleDiscarded: (u) => __calls.push(["miniaturas", u]),
+  onInlinePlaylist: (t, f, r) => { const id = "https://inline/" + t.length; __calls.push([r ? "memoria" : "memoria-hijo", id + " " + (t.match(/https:[^\s"]+/g) || []).join(",")]); return id; },
 };
 </script>
 <script src="video_sniffer.js"></script>
-</head><body><audio src="/musica/fondo.mp4" preload="none"></audio><pre id="out">corriendo…</pre>
+</head><body><script>var player = { sources: [], tracks: [
+  { file: "/subs/es.vtt", label: "Espa\u00f1ol", kind: "captions", "default": true },
+  { file: '/subs/en.srt', srclang: 'en', label: 'English' },
+  { file: "/subs/tira.vtt", kind: "thumbnails" }] };</script><audio src="/musica/fondo.mp4" preload="none"></audio><pre id="out">corriendo…</pre>
 <script>
 function xhr(url, type) {
   return new Promise(res => { const x = new XMLHttpRequest(); x.open("GET", url); if (type) x.responseType = type;
@@ -27,6 +33,19 @@ function xhr(url, type) {
   await fetch("/data.json");
   await fetch("/normal.m3u8");
   await fetch("/pagina.html");
+  // Subtítulos por contenido, por la configuración del player y las miniaturas de la barra
+  await fetch("/texto/8841");
+  await xhr("/texto/barra");
+  await fetch("/tracks.json");
+  // Falsos positivos: la librería del player y los pedazos de un MP4
+  await fetch("/libs/hls/hls.min.js"); await fetch("/peli/init.mp4"); await fetch("/peli/seg-3-v1.mp4");
+  // Playlist armado en memoria: un master con sus hijos en blob:
+  const ts = n => "#EXTM3U\n#EXTINF:4,\nhttps://cdn.example.com/" + n + ".ts\n#EXT-X-ENDLIST\n";
+  const child = URL.createObjectURL(new Blob([ts("a")]));
+  const master = URL.createObjectURL(new Blob(["#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n" + child + "\n"]));
+  await xhr(master); await xhr(child);
+  await fetch("data:application/x-mpegurl," + encodeURIComponent(ts("largo")));
+  await fetch(URL.createObjectURL(new Blob(["#EXTM3U\n#EXTINF:4,\nhttps://cdn.example.com/vivo.ts\n"])));
   // Pedidos con un video en el query que no son el video (ping de JW Player, página del player)
   await fetch("/ping.gif?e=err&mu=" + encodeURIComponent("https://cdn.example.com/espn/manifest.mpd"));
   await fetch("/player-m3u8.html?url=" + encodeURIComponent("https://cdn.example.com/espn.m3u8"));
