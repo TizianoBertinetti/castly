@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
  * TV DLNA mínimo para tests: contesta SOAP en /avt, /rc y /cm con comportamientos configurables
  * (tipos que rechaza con 714, Play ocupado con 701, estados de carga) y registra lo que recibió.
  */
-class FakeRenderer : AutoCloseable {
+class FakeRenderer(address: InetAddress = InetAddress.getLoopbackAddress()) : AutoCloseable {
 
     data class Call(val path: String, val action: String, val body: String, val atMs: Long = System.currentTimeMillis())
 
@@ -40,15 +40,15 @@ class FakeRenderer : AutoCloseable {
     val calls = CopyOnWriteArrayList<Call>()
     fun actions() = calls.map { it.action }
 
-    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
-    val baseUrl = "http://127.0.0.1:${server.localPort}"
+    private val server = ServerSocket(0, 50, address)
+    val baseUrl = "http://${address.hostAddress}:${server.localPort}"
 
     val device = DiscoveredDevice(
         id = "uuid:fake-tv-${server.localPort}", // DlnaController recuerda datos por TV: uno distinto por test
         friendlyName = "[TV] Falso",
         manufacturer = "Castly",
         modelName = "Test",
-        address = "127.0.0.1",
+        address = address.hostAddress!!,
         locationUrl = "$baseUrl/dmr",
         avTransportControlUrl = "$baseUrl/avt",
         renderingControlUrl = "$baseUrl/rc",
@@ -78,12 +78,20 @@ class FakeRenderer : AutoCloseable {
         val action = headers["soapaction"].orEmpty().trim('"').substringAfter('#')
         calls += Call(path, action, body)
 
-        val (status, payload) = if (path !in setOf("/avt", "/rc", "/cm")) 404 to "" else respond(action, body)
+        val (status, payload) = if (path == "/dmr") 200 to description() else if (path !in setOf("/avt", "/rc", "/cm")) 404 to "" else respond(action, body)
         val bytes = payload.toByteArray(Charsets.UTF_8)
         val head = "HTTP/1.1 $status X${CRLF}Content-Type: text/xml; charset=\"utf-8\"${CRLF}" +
             "Content-Length: ${bytes.size}${CRLF}Connection: close$CRLF$CRLF"
         runCatching { s.getOutputStream().apply { write(head.toByteArray()); write(bytes); flush() } }
     }
+
+    private fun description() = """<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+        <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>${device.friendlyName}</friendlyName>
+        <manufacturer>Castly</manufacturer><modelName>Test</modelName><UDN>${device.id}</UDN><serviceList>""" +
+        listOf("AVTransport" to "avt", "RenderingControl" to "rc", "ConnectionManager" to "cm").joinToString("") { (name, path) ->
+            "<service><serviceType>urn:schemas-upnp-org:service:$name:1</serviceType><serviceId>urn:upnp-org:serviceId:$name</serviceId>" +
+                "<controlURL>/$path</controlURL><eventSubURL>/$path/event</eventSubURL><SCPDURL>/$path/scpd</SCPDURL></service>"
+        } + "</serviceList></device></root>"
 
     private fun respond(action: String, body: String): Pair<Int, String> = when (action) {
         "SetAVTransportURI" -> {

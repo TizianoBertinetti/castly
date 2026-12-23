@@ -134,6 +134,12 @@ android {
         }
     }
 
+    // La TV falsa la usan las pruebas de la PC y las del aparato
+    sourceSets {
+        getByName("test").java.srcDir("src/sharedTest/java")
+        getByName("androidTest").java.srcDir("src/sharedTest/java")
+    }
+
     testOptions {
         // android.util.Log y similares devuelven valores por defecto en vez de tirar excepción
         unitTests.isReturnDefaultValues = true
@@ -209,4 +215,5 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
