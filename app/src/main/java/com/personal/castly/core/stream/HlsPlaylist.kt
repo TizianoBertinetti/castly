@@ -1,5 +1,7 @@
 package com.personal.castly.core.stream
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.net.URI
 
 /**
@@ -32,23 +34,34 @@ data class HlsRendition(
     val name: String?,
     val language: String?,
     val isDefault: Boolean,
-    val url: String?
+    val url: String?,
+    /** Subtítulos que solo traducen carteles o frases sueltas (FORCED=YES). */
+    val forced: Boolean = false,
+    /** Audio que describe la imagen o la comenta. */
+    val secondary: Boolean = false,
+    val channels: Int? = null
 ) {
     /** Cómo se identifica para elegirla (ver [AudioOption]). */
     val key: String get() = language?.lowercase()?.takeIf { it.isNotBlank() } ?: name.orEmpty()
 
-    /** Qué tan "nuestra" es la pista: latino > otro español > la que el sitio marca por defecto. */
+    /**
+     * Qué tan "nuestra" es la pista: latino > otro español > la que el sitio marca por defecto. La
+     * audiodescripción y los subtítulos forzados no se eligen solos aunque estén en español.
+     */
     internal val preference: Int get() {
-        val lang = language.orEmpty().lowercase()
-        val label = name.orEmpty().lowercase()
-        val spanish = lang.startsWith("es") || lang.startsWith("spa") ||
-            listOf("españ", "espan", "latino", "castellano").any { it in label }
-        val latino = spanish && ("latin" in label || lang in setOf("es-419", "es-mx", "es-ar", "es-la", "es-us"))
+        if (secondary || TrackLanguage.isSecondaryName(name)) return -1
+        if (forced || TrackLanguage.isForcedName(name)) return 0
+        val spanish = TrackLanguage.spanishLevel(language, name)
+        return if (spanish > 0) spanish else if (isDefault) 1 else 0
+    }
+
+    /** Cómo se muestra, aclarando lo que la hace distinta. */
+    internal fun label(fallback: String): String {
+        val shown = TrackLanguage.displayName(name, language, fallback)
         return when {
-            latino -> 3
-            spanish -> 2
-            isDefault -> 1
-            else -> 0
+            type == "AUDIO" && secondary && !TrackLanguage.isSecondaryName(name) -> "$shown (audiodescripción)"
+            type == "SUBTITLES" && forced && !TrackLanguage.isForcedName(name) -> "$shown (forzados)"
+            else -> shown
         }
     }
 }
@@ -104,10 +117,35 @@ object HlsPlaylist {
                 name = a["NAME"],
                 language = a["LANGUAGE"],
                 isDefault = a["DEFAULT"] == "YES",
-                url = a["URI"]?.let { resolve(baseUrl, it) }
+                url = a["URI"]?.let { resolve(baseUrl, it) },
+                forced = a["FORCED"] == "YES",
+                secondary = "describes-video" in a["CHARACTERISTICS"].orEmpty() || TrackLanguage.isSecondaryName(a["NAME"]),
+                channels = a["CHANNELS"]?.substringBefore('/')?.toIntOrNull()
             )
         }
         .toList()
+
+    /**
+     * Una clave por audio distinto del master. La del idioma a secas ("es") queda para la pista que
+     * preferimos de ese idioma, así una elección guardada sirve también para otros videos; las demás
+     * llevan el nombre ("es|castellano").
+     */
+    private fun keyedAudios(renditions: List<HlsRendition>): List<Pair<String, HlsRendition>> {
+        val distinct = renditions.filter { it.type == "AUDIO" && it.key.isNotBlank() }.distinctBy { audioIdentity(it) }
+        val main = distinct.groupBy { it.key }.mapValues { (_, same) -> same.maxByOrNull { it.preference }!! }
+        return distinct.map { (if (main[it.key] === it) it.key else audioIdentity(it)) to it }
+    }
+
+    private fun audioIdentity(r: HlsRendition): String = "${r.key}|${r.name.orEmpty().lowercase()}"
+
+    private fun pickAudio(group: List<HlsRendition>, keys: Map<String, String>, audioKey: String?): HlsRendition {
+        if (audioKey != null) {
+            group.firstOrNull { keys[audioIdentity(it)] == audioKey }?.let { return it }
+            // Se eligió en otro video ("es|castellano") y este no la tiene: al menos, el mismo idioma
+            group.filter { it.key == audioKey.substringBefore('|') }.maxByOrNull { it.preference }?.let { return it }
+        }
+        return group.maxByOrNull { it.preference }!!
+    }
 
     /**
      * @param audioKey el audio que eligió el usuario ([HlsRendition.key]); null = el que mejor nos
@@ -117,12 +155,11 @@ object HlsPlaylist {
         val variants = mutableListOf<HlsVariant>()
         var pendingAttrs: Map<String, String>? = null
         // Por grupo, el audio que mejor nos queda (incluye pistas muxed sin URI y externas)
-        val audioByGroup = parseRenditions(text, baseUrl)
-            .filter { it.type == "AUDIO" }
+        val renditions = parseRenditions(text, baseUrl)
+        val keys = keyedAudios(renditions).associate { (key, r) -> audioIdentity(r) to key }
+        val audioByGroup = renditions.filter { it.type == "AUDIO" }
             .groupBy { it.groupId }
-            .mapValues { (_, renditions) ->
-                renditions.firstOrNull { audioKey != null && it.key == audioKey } ?: renditions.maxByOrNull { it.preference }!!
-            }
+            .mapValues { (_, group) -> pickAudio(group, keys, audioKey) }
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             when {
@@ -157,7 +194,16 @@ object HlsPlaylist {
         val fitting = usable.filter { (it.height ?: 0) <= maxHeight }
             // Si ninguna entra (pidió 480p y la menor es 720p), la más chica que haya
             .ifEmpty { listOfNotNull(usable.minByOrNull { it.height ?: Int.MAX_VALUE }) }
-        return fitting.maxByOrNull { it.bandwidth }
+        val best = fitting.maxByOrNull { it.bandwidth } ?: return null
+        if (!needsDolby(best.codecs)) return best
+        // El mismo video con audio AAC: un Chromecast y muchos TVs no reproducen Dolby (AC-3 / E-AC-3)
+        return fitting.filter { it.height == best.height && it.codecs != null && !needsDolby(it.codecs) }
+            .maxByOrNull { it.bandwidth } ?: best
+    }
+
+    internal fun needsDolby(codecs: String?): Boolean {
+        val c = codecs.orEmpty().lowercase()
+        return ("ec-3" in c || "ac-3" in c) && "mp4a" !in c
     }
 
     /** Las variantes que un TV puede recibir: sin AV1/VP9 y en H.264 si hay. */
@@ -171,9 +217,9 @@ object HlsPlaylist {
         val heights = castableVariants(parseMaster(text, baseUrl))
             .mapNotNull { it.height }.filter { it in 1..StreamOptions.DEFAULT_MAX_HEIGHT }.distinct().sortedDescending()
         val renditions = parseRenditions(text, baseUrl)
-        val audios = renditions.filter { it.type == "AUDIO" && it.key.isNotBlank() }
-            .distinctBy { it.key }
-            .map { AudioOption(it.key, it.name ?: it.language ?: "Audio") }
+        val keyed = keyedAudios(renditions)
+        val labels = TrackLanguage.uniqueLabels(keyed.map { (_, r) -> r.label("Audio") to r.channels })
+        val audios = keyed.mapIndexed { i, (key, _) -> AudioOption(key, labels[i]) }
         val subtitleRenditions = renditions.filter { it.type == "SUBTITLES" && !it.url.isNullOrBlank() }
         val spanishSubs = subtitleRenditions.any { it.preference >= 2 }
         return StreamOptions(heights, audios, spanishSubs, subtitleRenditions.toSubtitleOptions())
@@ -272,7 +318,10 @@ object HlsPlaylist {
 
     internal fun resolve(base: String, ref: String): String =
         if (ref.startsWith("http://", true) || ref.startsWith("https://", true)) ref
-        else URI(base).resolve(ref.replace(" ", "%20")).toString()
+        else runCatching { URI(base).resolve(ref.replace(" ", "%20")).toString() }.getOrElse {
+            // Rutas con caracteres que java.net.URI rechaza ("|", "[", "{") y los navegadores aceptan
+            base.toHttpUrlOrNull()?.resolve(ref)?.toString() ?: throw IOException("El playlist tiene una dirección que no se puede leer")
+        }
 
     private fun hexToBytes(hex: String): ByteArray? {
         val raw = hex.trim().removePrefix("0x").removePrefix("0X")
@@ -289,8 +338,7 @@ internal fun List<HlsRendition>.toSubtitleOptions(): List<SubtitleOption> =
     filter { !it.url.isNullOrBlank() }
         .sortedByDescending { it.preference }
         .distinctBy { it.url }
-        .map { r ->
-            val url = r.url!!
-            val label = r.name?.takeIf { it.isNotBlank() } ?: readableLanguageLabel(r.language) ?: "Subtítulos"
-            SubtitleOption(key = url, label = label, url = url, language = r.language)
+        .let { tracks ->
+            val labels = TrackLanguage.uniqueLabels(tracks.map { it.label("Subtítulos") to null })
+            tracks.mapIndexed { i, r -> SubtitleOption(key = r.url!!, label = labels[i], url = r.url, language = r.language) }
         }

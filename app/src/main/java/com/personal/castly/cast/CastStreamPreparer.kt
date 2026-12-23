@@ -4,6 +4,7 @@ import android.util.Log
 import com.personal.castly.core.resolver.PageVideoResolver
 import com.personal.castly.core.sniffer.SplitStreams
 import com.personal.castly.core.sniffer.StreamType
+import com.personal.castly.core.sniffer.SubtitleTrack
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.core.stream.AudioOption
 import com.personal.castly.core.stream.HlsStreamer
@@ -14,6 +15,7 @@ import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.StreamStats
 import com.personal.castly.core.stream.SubtitleOption
 import com.personal.castly.core.stream.Subtitles
+import com.personal.castly.core.stream.TrackLanguage
 import com.personal.castly.core.stream.UpstreamClient
 import com.personal.castly.core.stream.readableLanguageLabel
 import kotlinx.coroutines.CancellationException
@@ -93,6 +95,9 @@ internal class CastStreamPreparer(
     private val backend: StreamBackend,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
+    /** Subtítulos sin idioma que ya se miraron por dentro: dirección -> idioma ("" = no se pudo saber). */
+    private val guessedLanguages = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     @Volatile
     private var cachedProbe: Triple<String, Long, StreamOptions>? = null
 
@@ -121,7 +126,40 @@ internal class CastStreamPreparer(
      * Qué se puede elegir para este video (calidades, audios, subtítulos). En un HLS hay que bajar el
      * master; en fuentes con split ya lo sabe el resolver. Llamar desde IO.
      */
-    fun probeOptions(video: VideoUrl, userAgent: String): StreamOptions {
+    fun probeOptions(video: VideoUrl, userAgent: String): StreamOptions =
+        optionsOf(identifySubtitles(video, upstreamHeaders(userAgent, video)), userAgent)
+
+    /**
+     * Muchas páginas dan el archivo de subtítulos sin decir el idioma ("/subs/8841.vtt"). Se baja el
+     * texto y se reconoce por las palabras, para ofrecerlo con nombre y mandarlo solo si está en español.
+     */
+    private fun identifySubtitles(video: VideoUrl, headers: Map<String, String>, cancelled: () -> Boolean = { false }): VideoUrl {
+        val unknown = video.subtitles.filter {
+            it.preference == 0 && it.language == null && TrackLanguage.isGenericName(it.label) && isHttpUrl(it.url)
+        }
+        if (unknown.isEmpty()) return video
+        for (track in unknown.filter { !guessedLanguages.containsKey(it.url) }.take(MAX_SUBTITLE_GUESSES)) {
+            if (cancelled()) return video
+            val language = try {
+                backend.loadSubtitles(track.url, headers, cancelled)?.let(TrackLanguage::guess)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo reconocer el idioma de unos subtítulos: ${e.message}")
+                null
+            }
+            if (guessedLanguages.size > MAX_REMEMBERED_GUESSES) guessedLanguages.clear()
+            guessedLanguages[track.url] = language.orEmpty()
+        }
+        return video.copy(
+            subtitles = video.subtitles.map { s ->
+                val language = guessedLanguages[s.url]?.takeIf { it.isNotEmpty() && s in unknown }
+                if (language != null) s.copy(language = language) else s
+            }
+        )
+    }
+
+    private fun optionsOf(video: VideoUrl, userAgent: String): StreamOptions {
         val spanishSubs = video.subtitles.any { it.preference >= 2 }
         val pageSubs = pageSubtitleOptions(video)
         if (isLocalMediaUri(video.url)) return StreamOptions(hasSpanishSubtitles = spanishSubs, subtitles = pageSubs)
@@ -167,15 +205,19 @@ internal class CastStreamPreparer(
             .filter { isHttpUrl(it.url) }
             .sortedByDescending { it.preference }
             .distinctBy { it.url }
-            .map { sub ->
-                val fallbackName = sub.url.substringBefore('?').substringBefore('#')
-                    .substringAfterLast('/').takeIf { it.isNotBlank() && it.length <= 32 }
-                val label = sub.label?.takeIf { it.isNotBlank() }
-                    ?: readableLanguageLabel(sub.language)
-                    ?: fallbackName
-                    ?: "Subtítulos"
-                SubtitleOption(key = sub.url, label = label, url = sub.url, language = sub.language)
+            .let { subs ->
+                val labels = TrackLanguage.uniqueLabels(subs.map { subtitleLabel(it) to null })
+                subs.mapIndexed { i, sub -> SubtitleOption(key = sub.url, label = labels[i], url = sub.url, language = sub.language) }
             }
+
+    private fun subtitleLabel(sub: SubtitleTrack): String {
+        val fallbackName = sub.url.substringBefore('?').substringBefore('#')
+            .substringAfterLast('/').takeIf { it.isNotBlank() && it.length <= 32 }
+        return sub.label?.takeIf { !TrackLanguage.isGenericName(it) }
+            ?: readableLanguageLabel(sub.language)
+            ?: fallbackName
+            ?: "Subtítulos"
+    }
 
     private fun isHttpUrl(url: String): Boolean =
         url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
@@ -266,10 +308,13 @@ internal class CastStreamPreparer(
         }
         if (!(choice.subtitles ?: subtitlesEnabledDefault)) return null
         val hls = stream.hls
+        val wantsAny = choice.subtitles == true || hls?.variant?.audioSpanish != true
+        val hasSpanish = video.subtitles.any { it.preference >= 2 } || hls?.subtitles.orEmpty().any { it.preference >= 2 }
+        val pageSubtitles = (if (wantsAny && !hasSpanish) identifySubtitles(video, headers, cancelled) else video).subtitles
         val candidates = buildList {
-            video.subtitles.filter { it.preference >= 2 && isHttpUrl(it.url) }
+            pageSubtitles.filter { it.preference >= 2 && isHttpUrl(it.url) }
                 .forEach { add(Triple(it.preference, it.url, it.language ?: it.label)) }
-            if (choice.subtitles == true || hls?.variant?.audioSpanish != true) {
+            if (wantsAny) {
                 hls?.subtitles?.forEach { rendition ->
                     val url = rendition.url
                     if (rendition.preference >= 2 && url != null && isHttpUrl(url)) {
@@ -310,6 +355,8 @@ internal class CastStreamPreparer(
         private const val TAG = "CastStreamPreparer"
         internal const val PROBE_CACHE_MS = 60_000L
         private const val MAX_SUBTITLE_TRIES = 2
+        private const val MAX_SUBTITLE_GUESSES = 3
+        private const val MAX_REMEMBERED_GUESSES = 200
         private val ORIGIN_FALLBACK_REGEX = Regex("""^(https?://[^/?#]+)""", RegexOption.IGNORE_CASE)
 
         internal fun extractOrigin(url: String): String? {

@@ -9,7 +9,8 @@ import java.util.Locale
 /**
  * Subtítulos para el TV. Los TVs DLNA que los aceptan esperan un .srt aparte, anunciado en el DIDL
  * (y en el header CaptionInfo.sec, que es lo que leen los Samsung). Las páginas los dan en WebVTT
- * (un archivo o, en HLS, un playlist de pedazos) o en SRT: todo se pasa a una lista de cues.
+ * (un archivo o, en HLS, un playlist de pedazos), SRT, ASS o TTML: todo se pasa a una lista de cues.
+ * Bajarlos es cosa de [SubtitleLoader].
  */
 object Subtitles {
 
@@ -93,8 +94,27 @@ object Subtitles {
         }
     }
 
-    /** WebVTT o SRT (se reconocen por las líneas de tiempo, no por la extensión). */
-    fun parse(text: String): List<Cue> {
+    /** WebVTT, SRT, ASS o TTML: se reconocen por el contenido, no por la extensión. */
+    fun parse(text: String): List<Cue> = when {
+        TtmlSubtitles.looksLike(text) -> TtmlSubtitles.parse(text)
+        AssSubtitles.looksLike(text) -> AssSubtitles.parse(text)
+        else -> parseTimed(text)
+    }
+
+    private val TIMESTAMP_MAP = Regex("""X-TIMESTAMP-MAP=([^\r\n]+)""")
+
+    /**
+     * Con qué momento del video coincide el cero de este pedazo de WebVTT (X-TIMESTAMP-MAP de HLS),
+     * en ms del reloj del video; null si no lo dice.
+     */
+    fun timestampMapMs(text: String): Long? {
+        val fields = TIMESTAMP_MAP.find(text.take(2_048))?.groupValues?.get(1)?.split(',') ?: return null
+        val pts = fields.firstOrNull { it.trim().startsWith("MPEGTS:") }?.substringAfter(':')?.trim()?.toLongOrNull() ?: return null
+        val local = fields.firstOrNull { it.trim().startsWith("LOCAL:") }?.substringAfter(':')?.let { parseClock(it.trim()) } ?: return null
+        return pts / 90 - local
+    }
+
+    private fun parseTimed(text: String): List<Cue> {
         val cues = ArrayList<Cue>()
         val lines = text.replace("\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n').split('\n')
         var i = 0
@@ -127,9 +147,28 @@ object Subtitles {
             trimmed == "STYLE" || trimmed.startsWith("STYLE ") || trimmed.startsWith("STYLE\t") ||
             trimmed == "REGION" || trimmed.startsWith("REGION ") || trimmed.startsWith("REGION\t")
 
-    /** Une los cues de varios pedazos (los de HLS se repiten entre segmentos). */
-    fun merge(parts: List<List<Cue>>): List<Cue> =
-        parts.flatten().distinctBy { Triple(it.startMs, it.endMs, it.text) }.sortedBy { it.startMs }
+    /** Hueco máximo entre dos mitades de la misma línea, cortada en el borde de un pedazo. */
+    private const val SPLIT_GAP_MS = 60L
+
+    /** Une los cues de varios pedazos: los de HLS se repiten entre segmentos y los de MP4 vienen cortados. */
+    fun merge(parts: List<List<Cue>>): List<Cue> {
+        val out = ArrayList<Cue>()
+        val lastByText = HashMap<String, Int>()
+        for (cue in parts.flatten().sortedBy { it.startMs }) {
+            val idx = lastByText[cue.text]
+            if (idx != null && cue.startMs <= out[idx].endMs + SPLIT_GAP_MS) {
+                if (cue.endMs > out[idx].endMs) out[idx] = out[idx].copy(endMs = cue.endMs)
+            } else {
+                lastByText[cue.text] = out.size
+                out += cue
+            }
+        }
+        return out
+    }
+
+    /** Un bloque de texto sin etiquetas ni líneas vacías. */
+    internal fun cleanText(text: String): String =
+        text.lines().joinToString("\n") { cleanLine(it) }.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 
     private fun cleanLine(line: String): String =
         line.replace(LINE_BREAK, "\n")

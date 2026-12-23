@@ -83,6 +83,10 @@ object DashManifest {
         val lang: String?,
         val label: String?,
         val isMain: Boolean,
+        /** Subtítulos que solo traducen carteles o frases sueltas. */
+        val forced: Boolean,
+        /** Audio que describe la imagen o la comenta. */
+        val secondary: Boolean,
         val drmProtected: Boolean,
         val segmentTemplate: SegmentTemplateSpec?,
         val segmentList: SegmentListSpec?,
@@ -106,6 +110,8 @@ object DashManifest {
     )
 
     internal data class ParsedDash(
+        /** De dónde se bajó el manifiesto, sin los BaseURL que declare adentro. */
+        val manifestUrl: String,
         val baseUrl: String,
         val isLive: Boolean,
         val mediaPresentationDurationSec: Double?,
@@ -320,7 +326,10 @@ object DashManifest {
                 val asLang = asEl.attr("lang")
                 val asLabel = asEl.childElement("Label")?.textContent?.trim()?.takeIf { it.isNotEmpty() }
                     ?: asEl.attr("label")
-                val asRoleMain = asEl.childElements("Role").any { it.attr("value").equals("main", ignoreCase = true) }
+                val asRoles = asEl.childElements("Role").mapNotNull { it.attr("value")?.lowercase() }
+                val asRoleMain = "main" in asRoles
+                val asForced = asRoles.any { it == "forced-subtitle" || it == "forced_subtitle" }
+                val asSecondary = asRoles.any { it == "description" || it == "commentary" } || describesVideo(asEl)
                 val asWidth = asEl.attr("width")?.toIntOrNull()
                 val asHeight = asEl.attr("height")?.toIntOrNull()
 
@@ -356,6 +365,8 @@ object DashManifest {
                         lang = repEl.attr("lang") ?: asLang,
                         label = repLabel,
                         isMain = repRoleMain,
+                        forced = asForced,
+                        secondary = asSecondary || TrackLanguage.isSecondaryName(repLabel),
                         drmProtected = asDrm || hasDrmContentProtection(repEl),
                         segmentTemplate = repTpl,
                         segmentList = repList,
@@ -368,6 +379,7 @@ object DashManifest {
         }
 
         return ParsedDash(
+            manifestUrl = baseUrl,
             baseUrl = mpdBase,
             isLive = isLive,
             mediaPresentationDurationSec = totalDuration,
@@ -550,45 +562,75 @@ object DashManifest {
             val identity = listOf(
                 rep.lang?.lowercase().orEmpty(),
                 rep.label?.lowercase().orEmpty(),
+                rep.secondary.toString(),
                 if (rep.lang.isNullOrBlank() && rep.label.isNullOrBlank()) rep.id else ""
             ).joinToString("|")
             val prev = bestByIdentity[identity]
-            if (prev == null || rep.bandwidth > prev.bandwidth) {
+            // AAC antes que Dolby: un Chromecast y muchos TVs no reproducen AC-3 / E-AC-3
+            val dolby = HlsPlaylist.needsDolby(rep.codecs)
+            val better = prev == null || when (HlsPlaylist.needsDolby(prev.codecs)) {
+                dolby -> rep.bandwidth > prev.bandwidth
+                else -> !dolby
+            }
+            if (better) {
                 bestByIdentity[identity] = rep
             }
         }
 
-        val usedKeys = HashMap<String, Int>()
-        return bestByIdentity.values.map { rep ->
-            val rawKey = rep.lang?.lowercase()?.takeIf { it.isNotBlank() }
-                ?: rep.label?.lowercase()?.takeIf { it.isNotBlank() }
-                ?: rep.id
-            val n = (usedKeys[rawKey] ?: 0) + 1
-            usedKeys[rawKey] = n
-            val uniqueKey = if (n == 1) rawKey else "$rawKey#$n"
-            val label = rep.label?.takeIf { it.isNotBlank() }
-                ?: readableLanguageLabel(rep.lang)
-                ?: "Audio"
-            val pref = audioPreference(rep.lang, label, rep.isMain)
-            DashAudioChoice(uniqueKey, label, pref, rep)
+        fun rawKey(rep: DashRepresentation) = rep.lang?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: rep.label?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: rep.id
+
+        val tracks = bestByIdentity.values.toList()
+        // Igual que en HLS: el idioma a secas es la pista preferida y las demás llevan su nombre
+        val main = tracks.groupBy { rawKey(it) }.mapValues { (_, same) -> same.maxByOrNull { audioPreference(it) }!! }
+        val labels = TrackLanguage.uniqueLabels(
+            tracks.map { rep ->
+                val shown = TrackLanguage.displayName(rep.label, rep.lang, "Audio")
+                (if (rep.secondary && !TrackLanguage.isSecondaryName(rep.label)) "$shown (audiodescripción)" else shown) to null
+            }
+        )
+        return tracks.mapIndexed { i, rep ->
+            val key = rawKey(rep)
+            DashAudioChoice(if (main[key] === rep) key else "$key|${labels[i].lowercase()}", labels[i], audioPreference(rep), rep)
         }
     }
 
     private fun pickAudioChoice(choices: List<DashAudioChoice>, audioKey: String?): DashAudioChoice? =
         choices.firstOrNull { audioKey != null && it.key == audioKey }
+            ?: choices.firstOrNull { audioKey != null && it.key == audioKey.substringBefore('|') }
             ?: choices.maxByOrNull { it.preference * 1_000_000L + (it.representation.bandwidth.coerceAtMost(999_999L)) }
 
-    private fun audioPreference(lang: String?, label: String?, isMain: Boolean): Int {
-        val l = lang.orEmpty().lowercase()
-        val name = label.orEmpty().lowercase()
-        val spanish = l.startsWith("es") || l.startsWith("spa") ||
-            listOf("españ", "espan", "latino", "castellano").any { it in name }
-        val latino = spanish && ("latin" in name || l in setOf("es-419", "es-mx", "es-ar", "es-la", "es-us"))
-        return when {
-            latino -> 3
-            spanish -> 2
-            isMain -> 1
-            else -> 0
+    private fun audioPreference(rep: DashRepresentation): Int {
+        if (rep.secondary) return -1
+        val spanish = TrackLanguage.spanishLevel(rep.lang, rep.label)
+        return if (spanish > 0) spanish else if (rep.isMain) 1 else 0
+    }
+
+    /** Marca de una pista de subtítulos que vive adentro del manifiesto: `<manifiesto>#castly-sub=<id>`. */
+    private const val SUBTITLE_FRAGMENT = "#castly-sub="
+
+    /** (manifiesto, id de la pista) si [url] es una pista de subtítulos de un DASH; si no, null. */
+    internal fun subtitleTrackOf(url: String): Pair<String, String>? {
+        val at = url.indexOf(SUBTITLE_FRAGMENT).takeIf { it >= 0 } ?: return null
+        val id = runCatching { java.net.URLDecoder.decode(url.substring(at + SUBTITLE_FRAGMENT.length), "UTF-8") }.getOrNull() ?: return null
+        return url.substring(0, at) to id
+    }
+
+    /** Los pedazos de una pista de subtítulos, por período, y cuánto correrlos para que queden en el tiempo del video. */
+    internal fun subtitlePlaylists(
+        parsed: ParsedDash,
+        trackId: String,
+        fetchIndex: (String, LongRange) -> ByteArray
+    ): List<Pair<HlsMediaPlaylist, Long>> {
+        if (parsed.isLive) return emptyList()
+        return parsed.periods.mapNotNull { period ->
+            val rep = period.representations.firstOrNull { it.kind == TrackKind.SUBTITLES && !it.drmProtected && it.id == trackId }
+                ?: return@mapNotNull null
+            val playlist = buildSegmentsForRep(rep, period, false, 0.0, null, null, false, fetchIndex)
+            val template = rep.segmentTemplate
+            val offsetSec = template?.let { it.presentationTimeOffset.toDouble() / (it.timescale ?: 1L).coerceAtLeast(1L) } ?: 0.0
+            playlist to ((period.startSec - offsetSec) * 1000).toLong()
         }
     }
 
@@ -598,11 +640,17 @@ object DashManifest {
         val seen = HashSet<String>()
         val out = ArrayList<HlsRendition>()
         for (rep in subReps) {
-            // Subtítulos directos (.vtt/.srt en BaseURL o SegmentBase sin timeline fragmentado)
+            // Un archivo de texto suelto, o una pista en pedazos que arma [SubtitleLoader]
+            val inMp4 = rep.mimeType.orEmpty().contains("mp4", ignoreCase = true) ||
+                rep.codecs.orEmpty().lowercase().let { "wvtt" in it || "stpp" in it }
             val url = when {
+                inMp4 && parsed.isLive -> null
+                inMp4 -> parsed.manifestUrl.substringBefore('#') + SUBTITLE_FRAGMENT + java.net.URLEncoder.encode(rep.id, "UTF-8")
                 rep.hasOwnBaseUrl && rep.segmentTemplate == null && rep.segmentList == null -> rep.baseUrl
                 rep.segmentList != null && rep.segmentList.urls.size == 1 && rep.segmentList.urls[0].media != null ->
                     resolveUrl(rep.baseUrl, rep.segmentList.urls[0].media!!)
+                (rep.segmentTemplate?.media != null || rep.segmentList != null) && !parsed.isLive ->
+                    parsed.manifestUrl.substringBefore('#') + SUBTITLE_FRAGMENT + java.net.URLEncoder.encode(rep.id, "UTF-8")
                 else -> null
             } ?: continue
             if (!seen.add(url)) continue
@@ -612,7 +660,8 @@ object DashManifest {
                 name = rep.label ?: readableLanguageLabel(rep.lang),
                 language = rep.lang,
                 isDefault = rep.isMain,
-                url = url
+                url = url,
+                forced = rep.forced
             )
         }
         return out
@@ -965,9 +1014,10 @@ object DashManifest {
             ct == "video" -> TrackKind.VIDEO
             ct == "audio" -> TrackKind.AUDIO
             ct == "text" -> TrackKind.SUBTITLES
+            "wvtt" in cod || "stpp" in cod -> TrackKind.SUBTITLES
             mime.startsWith("video/") -> TrackKind.VIDEO
             mime.startsWith("audio/") -> TrackKind.AUDIO
-            mime == "text/vtt" || mime == "application/x-subrip" || "wvtt" in cod -> TrackKind.SUBTITLES
+            mime == "text/vtt" || mime == "application/x-subrip" || "ttml" in mime || "wvtt" in cod || "stpp" in cod -> TrackKind.SUBTITLES
             "avc" in cod || "hvc" in cod || "hev" in cod || "vp09" in cod || "vp9" in cod || "av01" in cod -> TrackKind.VIDEO
             "mp4a" in cod || "ac-3" in cod || "ec-3" in cod || "opus" in cod || "mp3" in cod -> TrackKind.AUDIO
             else -> TrackKind.OTHER
@@ -977,6 +1027,14 @@ object DashManifest {
     private fun hasDrmContentProtection(el: Element): Boolean =
         el.childElements("ContentProtection").any { cp ->
             !cp.attr("value").equals("clear", ignoreCase = true)
+        }
+
+    /** Accessibility de audiodescripción: rol "description" o el propósito 1 de la lista de TV-Anytime. */
+    private fun describesVideo(el: Element): Boolean =
+        el.childElements("Accessibility").any { a ->
+            val scheme = a.attr("schemeIdUri").orEmpty().lowercase()
+            ("dash:role" in scheme && a.attr("value").equals("description", ignoreCase = true)) ||
+                ("audiopurposecs" in scheme && a.attr("value") == "1")
         }
 
     private fun isTrickMode(el: Element): Boolean =

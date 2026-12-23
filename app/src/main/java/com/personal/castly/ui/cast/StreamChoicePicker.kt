@@ -115,7 +115,7 @@ fun StreamChoicePicker(
                     Chip("Archivo: ${choice.subtitleLabel ?: "Subtítulo"}", subsActive) { }
                 }
                 if (onPickLocalSubtitle != null) {
-                    Chip("+ .srt/.vtt", selected = false, onClick = onPickLocalSubtitle)
+                    Chip("+ Archivo", selected = false, onClick = onPickLocalSubtitle)
                 }
             }
         }
@@ -140,7 +140,7 @@ fun StreamChoicePicker(
     }
 }
 
-/** Selector SAF de archivos `.srt`/`.vtt` compartible entre [CastDeviceSheet] y [RemoteControlSheet]. */
+/** Selector SAF de archivos de subtítulos compartible entre [CastDeviceSheet] y [RemoteControlSheet]. */
 @Composable
 internal fun rememberLocalSubtitlePicker(
     onPicked: (uri: String, label: String) -> Unit
@@ -163,7 +163,7 @@ internal fun rememberLocalSubtitlePicker(
             if (parsed == null) {
                 Toast.makeText(
                     context,
-                    "No se pudo leer ese archivo como subtítulo (.srt o .vtt)",
+                    "No se pudo leer ese archivo como subtítulo (.srt, .vtt, .ass o .ttml)",
                     Toast.LENGTH_LONG
                 ).show()
             } else {

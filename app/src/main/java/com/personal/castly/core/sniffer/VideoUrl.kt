@@ -1,5 +1,7 @@
 package com.personal.castly.core.sniffer
 
+import com.personal.castly.core.stream.TrackLanguage
+
 /**
  * Representa una URL de video detectada por el sniffer.
  *
@@ -72,13 +74,8 @@ data class SplitStreams(
 data class SubtitleTrack(val url: String, val language: String? = null, val label: String? = null) {
     /** Latino > otro español > el resto, para elegir cuál mandar al TV. */
     val preference: Int get() {
-        val text = listOfNotNull(language, label, url.substringBefore('?').substringAfterLast('/')).joinToString(" ").lowercase()
-        val spanish = Regex("""(^|[^a-z])(es|spa)([^a-z]|$)""").containsMatchIn(text) ||
-            listOf("españ", "espan", "latino", "castellano").any { it in text }
-        return when {
-            spanish && ("latin" in text || "419" in text || "es-mx" in text || "es-ar" in text) -> 3
-            spanish -> 2
-            else -> 0
-        }
+        val name = listOfNotNull(label, url.substringBefore('?').substringBefore('#').substringAfterLast('/')).joinToString(" ")
+        // Los forzados solo traducen carteles: como subtítulos del video entero no sirven
+        return if (TrackLanguage.isForcedName(name)) 0 else TrackLanguage.spanishLevel(language, name)
     }
 }

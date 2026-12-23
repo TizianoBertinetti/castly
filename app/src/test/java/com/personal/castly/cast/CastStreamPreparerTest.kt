@@ -296,6 +296,35 @@ class CastStreamPreparerTest {
     }
 
     @Test
+    fun `unos subtitulos sin idioma se reconocen por el texto y se mandan solo si estan en español`() {
+        val backend = FakeBackend()
+        val preparer = CastStreamPreparer(backend)
+        fun cues(text: String) = List(8) { Subtitles.Cue(it * 1_000L, it * 1_000L + 900, text) }
+        backend.subtitleResult = { url ->
+            if ("8841" in url) cues("No sé qué es lo que está pasando, pero los demás ya se fueron") else cues("I don't know what you are talking about, and that is it")
+        }
+        val video = VideoUrl(
+            "https://cdn/m.m3u8", StreamType.HLS,
+            subtitles = listOf(SubtitleTrack("https://cdn/8840.vtt"), SubtitleTrack("https://cdn/8841.vtt"))
+        )
+        fun load(choice: StreamChoice, audioSpanish: Boolean) = preparer.loadSubtitles(
+            video = video, stream = hlsSession(audioSpanish = audioSpanish, subtitles = emptyList()),
+            headers = emptyMap(), choice = choice, subtitlesEnabledDefault = true
+        )
+        val chosen = load(StreamChoice(), audioSpanish = false)
+        assertEquals("https://cdn/8841.vtt", chosen?.source)
+        assertEquals("es", chosen?.language)
+        // Ya se sabe el idioma: la segunda vez se baja solo el elegido
+        backend.subtitleCalls.clear()
+        load(StreamChoice(), audioSpanish = false)
+        assertEquals(listOf("https://cdn/8841.vtt"), backend.subtitleCalls)
+        // Con el audio en español no hace falta ni mirarlos
+        backend.subtitleCalls.clear()
+        assertNull(load(StreamChoice(), audioSpanish = true))
+        assertTrue(backend.subtitleCalls.isEmpty())
+    }
+
+    @Test
     fun `CastReportStore guarda de forma atomica FIFO sin sobrescribir cerrados`() {
         val dir = tmp.newFolder("reports")
         val store = CastReportStore(

@@ -19,13 +19,10 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -100,10 +97,6 @@ object MediaStreamServer {
     private const val MAX_THREADS = 48
     /** Tope de headers por pedido: un pedido con miles no llena la memoria (N-H3). */
     private const val MAX_HEADERS = 100
-    private const val MAX_SUBTITLE_SEGMENTS = 600
-    private const val SUBTITLE_DOWNLOADS = 6
-    private const val SUBTITLES_TOTAL_TIMEOUT_MS = 10_000L
-    private const val SUBTITLE_SEGMENT_TIMEOUT_MS = 5_000L
     private const val ACCEPT_RETRY_MS = 200L
     private const val WEBSOCKET_DIRECT_WAIT_MS = 6_000L
     private const val WEBSOCKET_RELAY_WAIT_MS = 10_000L
@@ -240,68 +233,12 @@ object MediaStreamServer {
     fun hlsPlaylistUrlFor(session: Session): String? =
         session.hls?.let { "/${session.id}/playlist.m3u8" }
 
-    /**
-     * Baja y convierte subtítulos: un .vtt/.srt suelto o un playlist HLS de pedazos WebVTT (solo
-     * VOD). null si no hay cues o se cancela antes. Bloqueante: llamar desde IO.
-     */
+    /** Baja y convierte subtítulos (ver [SubtitleLoader]). Bloqueante: llamar desde IO. */
     fun loadSubtitles(
         url: String,
         headers: Map<String, String>,
         cancelled: () -> Boolean = { false }
-    ): List<Subtitles.Cue>? {
-        if (cancelled()) return null
-        val first = upstream.fetchRaw(url, headers, SUBTITLES_TOTAL_TIMEOUT_MS)
-        if (cancelled()) return null
-        val firstText = Subtitles.decodeBytes(first.bytes)
-        if (!firstText.trimStart().startsWith("#EXTM3U")) return Subtitles.parse(firstText).takeIf { it.isNotEmpty() }
-        val playlist = HlsPlaylist.parseMedia(firstText, first.finalUrl)
-        if (playlist.isLive || playlist.segments.isEmpty() || playlist.segments.size > MAX_SUBTITLE_SEGMENTS) return null
-        val keyCache = ConcurrentHashMap<String, ByteArray>()
-        val deadline = System.currentTimeMillis() + SUBTITLES_TOTAL_TIMEOUT_MS
-        val pool = Executors.newFixedThreadPool(SUBTITLE_DOWNLOADS)
-        try {
-            val futures = playlist.segments.map { segment ->
-                pool.submit<List<Subtitles.Cue>> {
-                    if (cancelled()) return@submit emptyList()
-                    val key = segment.key
-                    var rawBytes = if (segment.byteRange != null) {
-                        upstream.fetchBytes(segment.url, headers, segment.byteRange, SUBTITLE_SEGMENT_TIMEOUT_MS)
-                    } else {
-                        upstream.fetchRaw(segment.url, headers, SUBTITLE_SEGMENT_TIMEOUT_MS).bytes
-                    }
-                    if (key != null && key.method == "AES-128" && key.uri != null) {
-                        val keyBytes = keyCache.computeIfAbsent(key.uri) {
-                            val fetched = upstream.fetchBytes(it, headers, timeoutMs = SUBTITLE_SEGMENT_TIMEOUT_MS)
-                            if (fetched.size != 16) throw IOException("Clave AES-128 de subtítulos inválida (${fetched.size} bytes)")
-                            fetched
-                        }
-                        rawBytes = HlsStreamer.decryptAes128(rawBytes, keyBytes, key.iv ?: HlsPlaylist.sequenceIv(segment.sequence))
-                    } else if (key != null && key.method != "AES-128") {
-                        return@submit emptyList()
-                    }
-                    Subtitles.parse(Subtitles.decodeBytes(rawBytes))
-                }
-            }
-            val parts = ArrayList<List<Subtitles.Cue>>(futures.size)
-            for (future in futures) {
-                val remaining = deadline - System.currentTimeMillis()
-                if (cancelled() || remaining <= 0) return null
-                try {
-                    parts += future.get(remaining, TimeUnit.MILLISECONDS)
-                } catch (_: TimeoutException) {
-                    return null
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return null
-                } catch (_: ExecutionException) {
-                    // Si falla un segmento aislado, conservamos el resto de los subtítulos
-                }
-            }
-            return Subtitles.merge(parts).takeIf { it.isNotEmpty() }
-        } finally {
-            pool.shutdownNow()
-        }
-    }
+    ): List<Subtitles.Cue>? = SubtitleLoader(upstream).load(url, headers, cancelled)
 
     /** Un WebSocket con MPEG-TS: el socket se abre recién cuando el TV pide el video. */
     fun prepareWebSocket(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats()): Session =
