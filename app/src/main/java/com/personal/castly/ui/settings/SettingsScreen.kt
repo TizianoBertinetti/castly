@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -111,6 +113,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.BuildConfig
 import com.personal.castly.R
+import com.personal.castly.core.stream.LocalMediaReader
 import com.personal.castly.data.backup.Backup
 import com.personal.castly.ui.quick.CastTileService
 import com.personal.castly.ui.quick.CastWidget
@@ -125,6 +128,8 @@ import com.personal.castly.data.settings.AppTheme
 import com.personal.castly.data.settings.SearchEngine
 import com.personal.castly.data.settings.UiScale
 import com.personal.castly.ui.cast.shareReport
+import com.personal.castly.ui.components.BalancedColumns
+import com.personal.castly.ui.components.MAX_CONTENT_WIDTH
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.tour.LocalTour
 import com.personal.castly.ui.theme.ColonBlack
@@ -196,11 +201,13 @@ fun SettingsScreen(
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showPausedSitesDialog by remember { mutableStateOf(false) }
 
-    Column(
+    BalancedColumns(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
             .verticalScroll(rememberScrollState())
+            .wrapContentWidth()
+            .widthIn(max = MAX_CONTENT_WIDTH)
             .padding(bottom = 24.dp)
     ) {
         Text(
@@ -517,7 +524,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Borrar datos de navegación") },
-            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos, el informe del último envío y la cola de reproducción. Tus sitios guardados no se tocan.") },
+            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos, lo elegido en cada serie, los subtítulos bajados, el informe del último envío y la cola de reproducción. Tus sitios guardados no se tocan.") },
             confirmButton = {
                 Button(onClick = {
                     clearBrowsingData(context)
@@ -827,21 +834,23 @@ private fun UiScaleSelector(
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = Castly.colors.accentText,
-        modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 8.dp)
-    )
-    Column(
-        modifier = Modifier
-            .padding(horizontal = 16.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer),
-        content = content
-    )
+    Column {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = Castly.colors.accentText,
+            modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 8.dp)
+        )
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer),
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -970,7 +979,6 @@ private fun readLicenseTexts(context: Context): String = runCatching {
     }
 }.getOrDefault("").ifEmpty { "No se pudieron leer los textos. Están en el repositorio del proyecto." }
 
-/** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView, historial, cola e informe de envíos. */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun addTile(context: Context, onShowSnackbar: (String) -> Unit) {
     context.getSystemService(StatusBarManager::class.java).requestAddTileService(
@@ -986,10 +994,13 @@ private fun addTile(context: Context, onShowSnackbar: (String) -> Unit) {
     }
 }
 
+/** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView, historial, cola e informe de envíos. */
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
     CastQueue.clear()
     SeriesChoices.clear()
+    AppSettings.setSubtitleAccountToken(null)
+    LocalMediaReader.subtitleFolder(context).listFiles()?.forEach { it.delete() }
     CastManager.clearReport()
     CookieManager.getInstance().apply {
         removeAllCookies(null)

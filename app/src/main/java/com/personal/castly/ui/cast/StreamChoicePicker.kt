@@ -3,14 +3,14 @@ package com.personal.castly.ui.cast
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -137,11 +137,11 @@ fun StreamChoicePicker(
                 if (explicitUrl != null && options.subtitles.none { it.url == explicitUrl }) {
                     Chip("Archivo: ${choice.subtitleLabel ?: "Subtítulo"}", subsActive) { }
                 }
+                if (videoTitle != null && OpenSubtitles.available) {
+                    Chip("Buscar", selected = false) { searching = true }
+                }
                 if (onPickLocalSubtitle != null) {
                     Chip("+ Archivo", selected = false, onClick = onPickLocalSubtitle)
-                }
-                if (videoTitle != null && OpenSubtitles.available) {
-                    Chip("Buscar en internet", selected = false) { searching = true }
                 }
             }
         }
@@ -170,13 +170,13 @@ fun StreamChoicePicker(
                     Chip("La tele", !conversion.burnSubtitles) {
                         if (conversion.burnSubtitles) onChange(choice.copy(conversion = conversion.copy(burnSubtitles = false)))
                     }
-                    Chip("El celular, sobre la imagen", conversion.burnSubtitles) {
+                    Chip("El celular", conversion.burnSubtitles) {
                         if (!conversion.burnSubtitles) onChange(choice.copy(conversion = conversion.copy(burnSubtitles = true)))
                     }
                 }
             }
             ChoiceRow("Convertir") {
-                listOf(ConvertMode.NONE to "No", ConvertMode.AUDIO to "Sonido", ConvertMode.ALL to "Sonido e imagen").forEach { (mode, label) ->
+                listOf(ConvertMode.NONE to "No", ConvertMode.AUDIO to "Sonido", ConvertMode.ALL to "Todo").forEach { (mode, label) ->
                     Chip(label, conversion.mode == mode) {
                         if (conversion.mode != mode) onChange(choice.copy(conversion = conversion.copy(mode = mode)))
                     }
@@ -231,21 +231,21 @@ internal fun rememberLocalSubtitlePicker(
     return { launcher.launch(arrayOf("*/*")) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChoiceRow(label: String, chips: @Composable () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row {
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.widthIn(min = 72.dp).padding(end = 12.dp)
+            modifier = Modifier.widthIn(min = 84.dp).padding(top = 14.dp, end = 12.dp)
         )
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(end = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Cada botón ya reserva 48 dp para el dedo
+            verticalArrangement = Arrangement.spacedBy((-8).dp)
         ) { chips() }
     }
 }

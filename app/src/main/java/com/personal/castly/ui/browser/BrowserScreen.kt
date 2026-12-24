@@ -129,6 +129,8 @@ import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.cast.RemoteControlSheet
 import com.personal.castly.ui.components.MiniPlayer
+import com.personal.castly.ui.components.REMOTE_PANEL_WIDTH
+import com.personal.castly.ui.components.fitsRemotePanel
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
 import com.personal.castly.ui.tour.LocalTour
@@ -579,11 +581,19 @@ fun BrowserScreen(
         }
     }
 
+    // En una tablet el control remoto queda fijo al lado de la página
+    val fitsPanel = fitsRemotePanel()
+    LaunchedEffect(castSession.isCasting, fitsPanel) {
+        if (castSession.isCasting && fitsPanel && tour.step == null) showRemoteSheet = true
+    }
+    val remoteDocked = fitsPanel && showRemoteSheet && castSession.isCasting
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
+            .padding(end = if (remoteDocked) REMOTE_PANEL_WIDTH else 0.dp)
     ) {
         // La página ocupa todo el alto disponible sin botones flotantes encima; los avisos de video
         // y envío van acoplados arriba de la barra de direcciones.
@@ -628,7 +638,7 @@ fun BrowserScreen(
             )
         }
 
-        AnimatedVisibility(visible = castSession.isCasting) {
+        AnimatedVisibility(visible = castSession.isCasting && !remoteDocked) {
             MiniPlayer(
                 sessionState = castSession,
                 onPlayPause = { if (castSession.isPlaying) CastManager.pause() else CastManager.play() },
@@ -867,14 +877,18 @@ fun BrowserScreen(
 
     // Si el cast falla o termina, no queda nada que controlar (como en MainScreen)
     if (showRemoteSheet && castSession.isCasting) {
-        RemoteControlSheet(
-            sessionState = castSession,
-            onDismiss = { showRemoteSheet = false },
-            onChangeTv = {
-                showRemoteSheet = false
-                showChangeTv = true
-            }
-        )
+        val remote = @Composable {
+            RemoteControlSheet(
+                sessionState = castSession,
+                onDismiss = { showRemoteSheet = false },
+                onChangeTv = {
+                    if (!remoteDocked) showRemoteSheet = false
+                    showChangeTv = true
+                },
+                docked = remoteDocked
+            )
+        }
+        if (remoteDocked) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) { remote() } else remote()
     }
 
     // El video de la página en pantalla completa, por encima de todo; Atrás vuelve a la página
@@ -938,7 +952,7 @@ private fun VideoDetectedDockedBar(
                         )
                     }
                     Text(
-                        text = "Tocá para preview, verificar o elegir fuente",
+                        text = "Tocá para verlo antes o elegir otro",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -149,7 +149,7 @@ class OpenSubtitles(
                 resp.code == 406 && json?.text("message")?.contains("token", ignoreCase = true) == true ->
                     throw QuotaException("La sesión de OpenSubtitles venció: volvé a entrar.", canSignIn = true)
                 resp.code == 429 -> throw IOException("Demasiados pedidos juntos: esperá unos segundos y probá de nuevo.")
-                resp.code == 403 -> throw IOException("OpenSubtitles no aceptó a esta versión de Castly.")
+                resp.code == 403 -> throw IOException("La búsqueda no está disponible en esta versión de Castly. Podés cargar un archivo con «+ Archivo».")
                 else -> throw IOException("OpenSubtitles contestó con un error (HTTP ${resp.code}).")
             }
         }

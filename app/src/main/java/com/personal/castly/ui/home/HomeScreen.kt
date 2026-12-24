@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -84,6 +86,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -116,6 +121,8 @@ import com.personal.castly.ui.cast.CastQueueSheet
 import com.personal.castly.ui.cast.ScreenMirrorSheet
 import com.personal.castly.ui.cast.WebReceiverSheet
 import com.personal.castly.ui.iptv.IptvSheet
+import com.personal.castly.ui.components.MAX_CONTENT_WIDTH
+import com.personal.castly.ui.components.usesSideNavigation
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
 import com.personal.castly.ui.tour.TourTarget
@@ -245,13 +252,23 @@ fun HomeScreen(
         onShowSnackbar(queueMessage(entry.toVideoUrl()))
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val wide = usesSideNavigation()
+    var roomForLabels by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged { roomForLabels = with(density) { it.width.toDp() } >= 680.dp }
+            .wrapContentWidth()
+            .widthIn(max = MAX_CONTENT_WIDTH)
+    ) {
         HomeHeader(
             isWebReceiverConnected = webReceiverState.connected != null,
             onOpenWebReceiver = { showWebReceiverSheet = true },
             onPickLocalVideo = { pickLocalVideo.launch(arrayOf("video/*")) },
             onOpenIptv = { showIptvSheet = true },
-            onOpenScreenMirror = { showScreenMirrorSheet = true }
+            onOpenScreenMirror = { showScreenMirrorSheet = true },
+            labeled = roomForLabels
         )
         if (recastChecking) {
             LinearProgressIndicator(
@@ -315,7 +332,7 @@ fun HomeScreen(
             }
             true -> {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 152.dp),
+                    columns = GridCells.Adaptive(minSize = if (wide) 200.dp else 152.dp),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -580,7 +597,8 @@ private fun HomeHeader(
     onOpenWebReceiver: () -> Unit,
     onPickLocalVideo: () -> Unit,
     onOpenIptv: () -> Unit,
-    onOpenScreenMirror: () -> Unit
+    onOpenScreenMirror: () -> Unit,
+    labeled: Boolean
 ) {
     Column(
         modifier = Modifier
@@ -625,84 +643,43 @@ private fun HomeHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.tourTarget(TourTarget.SOURCES)
             ) {
-                Surface(
-                    onClick = onOpenWebReceiver,
-                    shape = CircleShape,
-                    color = if (isWebReceiverConnected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isWebReceiverConnected) MaterialTheme.colorScheme.primary else Castly.colors.divider
-                    ),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.QrCode2,
-                            contentDescription = "Receptor web por QR",
-                            tint = if (isWebReceiverConnected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                Castly.colors.accentText
-                            },
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenScreenMirror,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, Castly.colors.divider),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ScreenShare,
-                            contentDescription = "Transmitir pantalla",
-                            tint = Castly.colors.accentText,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onPickLocalVideo,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, Castly.colors.divider),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.FolderOpen,
-                            contentDescription = "Video del celular",
-                            tint = Castly.colors.accentText,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenIptv,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, Castly.colors.divider),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.LiveTv,
-                            contentDescription = "Listas IPTV",
-                            tint = Castly.colors.accentText,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
+                SourceButton(Icons.Filled.QrCode2, "TV con QR", "Receptor web por QR", labeled, isWebReceiverConnected, onOpenWebReceiver)
+                SourceButton(Icons.AutoMirrored.Filled.ScreenShare, "Mi pantalla", "Transmitir pantalla", labeled, false, onOpenScreenMirror)
+                SourceButton(Icons.Default.FolderOpen, "Mis videos", "Video del celular", labeled, false, onPickLocalVideo)
+                SourceButton(Icons.Default.LiveTv, "Canales", "Listas IPTV", labeled, false, onOpenIptv)
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = Castly.colors.divider)
+        // Con el contenido centrado, una línea que no llega a los bordes parece cortada
+        if (!labeled) HorizontalDivider(thickness = 1.dp, color = Castly.colors.divider)
+    }
+}
+
+/** De dónde sale el video. Con lugar lleva el nombre escrito; en un celular parado, solo el ícono. */
+@Composable
+private fun SourceButton(
+    icon: ImageVector,
+    label: String,
+    description: String,
+    labeled: Boolean,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else Castly.colors.accentText
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else Castly.colors.divider),
+        modifier = if (labeled) Modifier.height(40.dp) else Modifier.size(40.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (labeled) 14.dp else 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(19.dp))
+            if (labeled) Text(label, style = MaterialTheme.typography.labelLarge, color = tint, maxLines = 1)
+        }
     }
 }
 

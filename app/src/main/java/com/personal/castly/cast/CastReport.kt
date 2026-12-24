@@ -149,7 +149,7 @@ class CastReport(
 
     private val convertHint: String
         get() = if (stream?.conversion?.mode == ConvertMode.ALL || !CastManager.canConvertFor(device.locationUrl)) ""
-        else ", o volvé a mandarlo eligiendo «Convertir: Sonido e imagen»"
+        else ", o volvé a mandarlo eligiendo «Convertir: Todo»"
 
     private fun neverPlayedDiagnosis(): Diagnosis {
         val gets = stats.connections.filter { it.method == "GET" }

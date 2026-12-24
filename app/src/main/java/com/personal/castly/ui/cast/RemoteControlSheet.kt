@@ -8,6 +8,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import com.personal.castly.ui.components.REMOTE_PANEL_WIDTH
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -105,14 +114,41 @@ private enum class RemoteDockPanel {
     QUEUE
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RemoteFrame(docked: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    if (!docked) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            content = content
+        )
+        return
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.width(REMOTE_PANEL_WIDTH).fillMaxHeight()) {
+        Row {
+            VerticalDivider(color = Castly.colors.divider)
+            Column(
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+                    .padding(vertical = 16.dp),
+                content = content
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RemoteControlSheet(
     sessionState: CastSessionState,
     onDismiss: () -> Unit,
-    onChangeTv: (() -> Unit)? = null
+    onChangeTv: (() -> Unit)? = null,
+    /** En una tablet queda fijo al costado en vez de tapar la pantalla. */
+    docked: Boolean = false
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val options by CastManager.options.collectAsStateWithLifecycle()
     val choice by CastManager.choice.collectAsStateWithLifecycle()
     val queue by CastQueue.items.collectAsStateWithLifecycle()
@@ -163,12 +199,7 @@ fun RemoteControlSheet(
         disabledInactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
     )
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+    RemoteFrame(docked, onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -525,7 +556,22 @@ fun RemoteControlSheet(
                 var dragVolume by remember { mutableStateOf<Float?>(null) }
                 LaunchedEffect(volume == null) { if (volume == null) dragVolume = null }
                 val shownVolume = dragVolume?.roundToInt() ?: volume
-                Surface(
+                // Al conectar tarda un momento en llegar: recién después se da por hecho que la tele no lo informa
+                var volumeUnknown by remember { mutableStateOf(false) }
+                LaunchedEffect(volume == null) {
+                    volumeUnknown = false
+                    if (volume == null) {
+                        delay(5_000)
+                        volumeUnknown = true
+                    }
+                }
+                if (volumeUnknown) Text(
+                    "Esta tele no deja cambiar el volumen desde el celular: usá su control.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                ) else Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier.fillMaxWidth()
@@ -603,7 +649,7 @@ fun RemoteControlSheet(
                         val mins = ((sessionState.sleepTimerEndMs - sleepNowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
                         "${mins}m"
                     }
-                    else -> "Timer"
+                    else -> "Apagado"
                 }
 
                 Row(
