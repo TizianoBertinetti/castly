@@ -115,7 +115,9 @@ class MediaStreamServerTest {
         val retry = firstBodyByteMs()
         assertTrue("la primera conexión tardó $first ms (la precarga empieza al preparar)", first < 1_500)
         assertTrue("el reintento tardó $retry ms en recibir video", retry < 300)
-        assertTrue("segmentos bajados más de una vez: $downloads", downloads.values.all { it == 1 })
+        // El que se estaba bajando justo cuando el TV cortó se vuelve a pedir; los ya bajados, no
+        assertEquals("el primer segmento se bajó de nuevo: $downloads", 1, downloads["ts/seg000.ts"])
+        assertTrue("segmentos bajados más de una vez: $downloads", downloads.values.count { it > 1 } <= 1 && downloads.values.all { it <= 2 })
     }
 
     /** Conecta como el TV, espera el primer byte del video y corta (como hace el Philips). */

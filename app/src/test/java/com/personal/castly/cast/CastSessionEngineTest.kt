@@ -1162,6 +1162,7 @@ class CastSessionEngineTest {
 
         // Si el sistema detiene MediaProjection (pill de Android), también cierra el cast cleanly
         val stopsBefore = env.screenMirrorStopped.get()
+        capturedSystemStop = null // el aviso de la transmisión anterior ya no vale: hay que esperar el nuevo
         engine.startScreenMirror(testDevice(), "Pantalla del teléfono", 540) { onSystemStop ->
             capturedSystemStop = onSystemStop
             ScreenMirrorHub()
