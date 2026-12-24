@@ -14,12 +14,17 @@ Abrís una página (o compartís un enlace desde otra app), le das play al video
 - Resuelve por HTTP los videos de VK, Dailymotion y Vimeo, también al compartir un enlace desde otra app.
 - Envía a televisores DLNA/UPnP, a Chromecast y a un navegador cualquiera de la red (receptor web por QR o PIN).
 - Deja elegir la calidad, el audio y los subtítulos que trae cada video, con preferencia por el español, y lo recuerda para el próximo capítulo de la serie.
+- Al terminar un capítulo busca el siguiente en la misma página y lo manda (se puede apagar), y si el enlace guardado en el historial venció, vuelve a abrir la página para sacar uno nuevo.
+- En transmisiones en vivo deja retroceder lo que el canal conserve, volver al vivo y, si querés, reducir el atraso.
 - Si una tele DLNA no muestra los subtítulos, el celular los dibuja sobre la imagen; así también se ven los de una transmisión en vivo.
 - Si una tele DLNA no entiende el video, el celular lo convierte: solo el sonido (a AAC) o también la imagen (a H.264). Se elige por tele y viene apagado.
 - Busca subtítulos en [OpenSubtitles.com](https://www.opensubtitles.com).
-- Manda videos del teléfono (con subtítulos `.srt`, `.vtt`, `.ass` o `.ttml`) y listas IPTV `.m3u` propias.
+- Manda videos del teléfono, de a uno o varios a la cola (con subtítulos `.srt`, `.vtt`, `.ass` o `.ttml`) y listas IPTV `.m3u` propias.
 - Espeja la pantalla del celular (720p o 540p, con audio interno opcional en Android 10 o superior).
 - Control remoto en la app, la notificación, un widget y los ajustes rápidos; cola, historial para retomar, favoritos y temporizador de apagado.
+- Saca el sonido por el celular o un auricular Bluetooth, sincronizado con la tele, que queda en silencio.
+- Maneja los menús, el encendido y el volumen de un televisor con Google TV o Android TV, después de vincularlo con el código que muestra.
+- Avisa cuando un sitio que andaba empieza a fallar seguido.
 - Copia de seguridad en un archivo con tus sitios, el historial y las listas de canales.
 - Se adapta a tablets: el control remoto queda fijo al lado de la página.
 - Si un envío falla, arma un informe con tiempos de red, del origen y del televisor para ver dónde está el problema.
@@ -87,12 +92,12 @@ git clone https://github.com/TizianoBertinetti/castly.git
 cd castly
 ./gradlew :app:assembleDebug                         # APK en app/build/outputs/apk/debug/
 ./gradlew :app:installDebug                          # instalar en un dispositivo conectado
-./gradlew :app:testDebugUnitTest                     # tests JVM (492 @Test)
+./gradlew :app:testDebugUnitTest                     # tests JVM (564 @Test)
 ./gradlew lintDebug
 python -m unittest discover -s tools/tests -t . -v   # tests de las herramientas (105)
 ```
 
-La build de desarrollo lleva el sufijo `.debug` y se instala al lado de la de release. Los 16 tests instrumentados de `app/src/androidTest/` necesitan un emulador: `python tools/prueba_completa.py` los corre todos, incluido el recorrido entero desde la página hasta una tele simulada.
+La build de desarrollo lleva el sufijo `.debug` y se instala al lado de la de release. Los 21 tests instrumentados de `app/src/androidTest/` necesitan un emulador: `python tools/prueba_completa.py` los corre todos, incluido el recorrido entero desde la página hasta una tele simulada.
 
 El buscador de subtítulos necesita una clave de aplicación de OpenSubtitles.com, en `CASTLY_OPENSUBTITLES_KEY` o como `opensubtitles.key` en `local.properties`. Sin ella la app compila igual y no lo muestra.
 
@@ -117,6 +122,8 @@ Stack: Kotlin 2.1.0, Jetpack Compose con Material 3 (BOM 2025.04.01), Room 2.7.1
 - No todas las páginas funcionan: algunas usan reproductores que no se pueden detectar o atan el video a la sesión. Los resolvers de VK, Dailymotion y Vimeo dependen de respuestas que pueden cambiar sin aviso.
 - **La conversión y los subtítulos sobre la imagen son solo para teles DLNA.** Con Chromecast y el receptor web el equipo tiene que entender los códecs. Todavía no se probaron en un televisor real, solo en un emulador con una tele simulada.
 - Si no se elige convertir, los videos se mandan tal cual están: que se vean depende del televisor.
+- **El control de Google TV y el sonido por Bluetooth** se probaron con equipos simulados, no con esos aparatos. El sonido puede necesitar un ajuste fino a mano y no está para los streams por WebSocket.
+- El siguiente episodio se encuentra por los enlaces de la página: si el sitio no lo enlaza o lo abre con un botón sin dirección, no aparece.
 - Una sola sesión a la vez: no se puede mandar a dos televisores.
 - Chromecast no recibe el espejo de pantalla ni los streams por WebSocket. En los videos por WebSocket hay que dejar abierta la página de origen.
 - No todos los televisores muestran los subtítulos. Los de una transmisión en vivo solo se ven si los dibuja el celular, y los `.ass` pierden sus estilos.

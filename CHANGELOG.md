@@ -13,6 +13,11 @@ Primera versión pública.
 - Conversión en el celular para teles DLNA que no entienden el sonido o la imagen, y subtítulos dibujados sobre el video (también en transmisiones en vivo).
 - Buscador de subtítulos en OpenSubtitles.com.
 - El audio, los subtítulos y la calidad que elegís se recuerdan para el resto de la serie.
+- Siguiente episodio automático, y enlaces vencidos del historial que se renuevan solos.
+- Retroceder en transmisiones en vivo y modo de baja latencia.
+- Sonido por el celular o Bluetooth, sincronizado con la tele.
+- Control de los menús de televisores con Google TV o Android TV.
+- Varios videos del teléfono a la cola de una vez, y aviso cuando un sitio deja de andar.
 - Espejo de la pantalla del celular.
 - Widget, botón en los ajustes rápidos y copia de seguridad en un archivo.
 - Diseño para tablets y celulares acostados.
