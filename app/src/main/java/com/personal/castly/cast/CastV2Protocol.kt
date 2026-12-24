@@ -6,6 +6,7 @@ import com.personal.castly.cast.CastV2Protocol.CastJson.bool
 import com.personal.castly.cast.CastV2Protocol.CastJson.double
 import com.personal.castly.cast.CastV2Protocol.CastJson.long
 import com.personal.castly.cast.CastV2Protocol.CastJson.str
+import com.personal.castly.core.stream.readableLanguageLabel
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.IOException
@@ -255,7 +256,26 @@ object CastV2Protocol {
 
     // ── Builders JSON ───────────────────────────────────────────────────────
 
-    fun connectJson(): String = CastJson.encode(mapOf("type" to "CONNECT"))
+    /**
+     * CONNECT con `origin`, `userAgent` y `senderInfo`, como los senders conocidos (pychromecast, SDK de
+     * Chrome). Algunos receptores basados en Android TV / Google TV ignoran a un sender que se presenta con
+     * un CONNECT pelado.
+     */
+    fun connectJson(): String = CastJson.encode(
+        linkedMapOf(
+            "type" to "CONNECT",
+            "origin" to emptyMap<String, Any?>(),
+            "userAgent" to "Castly",
+            "senderInfo" to linkedMapOf(
+                "sdkType" to 2,
+                "version" to "15.605.1.3",
+                "browserVersion" to "44.0.2403.30",
+                "platform" to 4,
+                "systemVersion" to "Android",
+                "connectionType" to 1
+            )
+        )
+    )
 
     fun closeJson(): String = CastJson.encode(mapOf("type" to "CLOSE"))
 
@@ -308,6 +328,8 @@ object CastV2Protocol {
         )
     )
 
+    private val LANGUAGE_CODE = Regex("""[a-zA-Z]{2,3}(-[a-zA-Z0-9]+)*""")
+
     fun loadJson(
         requestId: Int,
         contentUrl: String,
@@ -316,7 +338,8 @@ object CastV2Protocol {
         isLive: Boolean,
         startTimeSec: Double = 0.0,
         hlsSegmentFormat: String? = null,
-        subtitlesVttUrl: String? = null
+        subtitlesVttUrl: String? = null,
+        subtitlesLanguage: String? = null
     ): String {
         val media = linkedMapOf<String, Any?>(
             "contentId" to contentUrl,
@@ -329,6 +352,8 @@ object CastV2Protocol {
             media["hlsVideoSegmentFormat"] = if (hlsSegmentFormat == "fmp4") "fmp4" else "mpeg2_ts"
         }
         if (subtitlesVttUrl != null) {
+            // El TV exige un código de idioma; a veces solo se sabe el nombre ("Español")
+            val language = subtitlesLanguage?.takeIf { LANGUAGE_CODE.matches(it) } ?: "es"
             media["tracks"] = listOf(
                 mapOf(
                     "trackId" to 1,
@@ -336,8 +361,8 @@ object CastV2Protocol {
                     "subtype" to "SUBTITLES",
                     "trackContentId" to subtitlesVttUrl,
                     "trackContentType" to "text/vtt",
-                    "name" to "Español",
-                    "language" to "es"
+                    "name" to (readableLanguageLabel(language) ?: "Subtítulos"),
+                    "language" to language
                 )
             )
             media["textTrackStyle"] = mapOf(

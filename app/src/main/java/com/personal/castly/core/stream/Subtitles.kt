@@ -76,6 +76,10 @@ object Subtitles {
 
     private val WINDOWS_1252: Charset = Charset.forName("windows-1252")
     private val TIMING = Regex("""((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3})""")
+    private const val FLASH_MS = 20L
+    /** {\an8} y compañía: órdenes de posición que algunos .srt arrastran y el TV muestra como texto. */
+    private val POSITION = Regex("""\{\\[^}]*\}""")
+    private val NUMERIC_ENTITY = Regex("""&#([xX]?[0-9a-fA-F]+);""")
     private val LINE_BREAK = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val TAGS = Regex(
         """</?(?:c|v|i|b|u|ruby|rt|lang|font)(?:[.\s][^>]*)?>|<\d{1,2}:\d{2}[^>]*>""",
@@ -127,6 +131,9 @@ object Subtitles {
     private fun parseTimed(text: String): List<Cue> {
         val cues = ArrayList<Cue>()
         val lines = text.replace("\uFEFF", "").replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        // En WebVTT una línea con un espacio es parte del texto (así empiezan muchos automáticos)
+        val isVtt = text.trimStart('\uFEFF', ' ', '\n', '\r').startsWith("WEBVTT")
+        fun ends(line: String) = if (isVtt) line.isEmpty() else line.isBlank()
         var i = 0
         while (i < lines.size) {
             val trimmed = lines[i].trim()
@@ -140,17 +147,36 @@ object Subtitles {
             val start = parseClock(match.groupValues[1])
             val end = parseClock(match.groupValues[2])
             i++
-            val body = StringBuilder()
-            while (i < lines.size && lines[i].isNotBlank() && TIMING.find(lines[i]) == null) {
-                if (body.isNotEmpty()) body.append('\n')
-                body.append(cleanLine(lines[i]))
-                i++
+            val body = ArrayList<String>()
+            while (i < lines.size && !ends(lines[i]) && TIMING.find(lines[i]) == null) body += cleanLine(lines[i++])
+            // Sin renglón en blanco entre medio, el número del subtítulo siguiente quedaba como texto
+            if (i < lines.size && TIMING.find(lines[i]) != null && body.lastOrNull()?.trim()?.toIntOrNull() != null) {
+                body.removeAt(body.lastIndex)
             }
-            val content = body.toString().lines().map { it.trimEnd() }.filter { it.isNotBlank() }.joinToString("\n").trim()
+            val content = body.joinToString("\n").lines().map { it.trimEnd() }.filter { it.isNotBlank() }.joinToString("\n").trim()
             if (start != null && end != null && end > start && content.isNotEmpty()) cues += Cue(start, end, content)
         }
-        return cues
+        return unroll(cues)
     }
+
+    /**
+     * Los subtítulos automáticos "ruedan": cada cue repite el renglón anterior y entre medio hay otros
+     * de 10 ms. En un TV se ve todo duplicado: se deja cada renglón una sola vez.
+     */
+    private fun unroll(cues: List<Cue>): List<Cue> {
+        val flashes = cues.count { it.endMs - it.startMs <= FLASH_MS }
+        if (flashes < 3 || flashes * 4 < cues.size) return cues
+        val out = ArrayList<Cue>(cues.size / 2)
+        var last: String? = null
+        for (cue in cues) {
+            val fresh = cue.text.lines().dropWhile { it == last }
+            if (fresh.isEmpty()) continue
+            last = fresh.last()
+            out += cue.copy(text = fresh.joinToString("\n"))
+        }
+        return out
+    }
+
 
     private fun isMetadataBlock(trimmed: String): Boolean =
         trimmed == "NOTE" || trimmed.startsWith("NOTE ") || trimmed.startsWith("NOTE\t") ||
@@ -183,13 +209,19 @@ object Subtitles {
     private fun cleanLine(line: String): String =
         line.replace(LINE_BREAK, "\n")
             .replace(TAGS, "")
-            .replace("&amp;", "&")
+            .replace(POSITION, "")
+            .replace(NUMERIC_ENTITY) { m ->
+                val digits = m.groupValues[1]
+                val code = if (digits[0] in "xX") digits.drop(1).toIntOrNull(16) else digits.toIntOrNull()
+                code?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value
+            }
+            .replace("&lrm;", "").replace("&rlm;", "")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&nbsp;", " ")
             .replace("&quot;", "\"")
             .replace("&apos;", "'")
-            .replace("&#39;", "'")
+            .replace("&amp;", "&")
             .trimEnd()
 
     private fun parseClock(value: String): Long? {

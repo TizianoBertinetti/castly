@@ -19,6 +19,7 @@ import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.util.zip.GZIPOutputStream
 
 /** Players JSMpeg: MPEG-TS por WebSocket, reenviado al TV como un .ts continuo. */
 class WebSocketSourceTest {
@@ -113,6 +114,32 @@ class WebSocketSourceTest {
         assertTrue(relayed)
         MediaStreamServer.onPageRelay = null
     }
+
+    @Test
+    fun gzippedMessagesAreDecompressed() {
+        val first = tsPackets(3, 4)
+        val second = tsPackets(2, 5)
+        site.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                webSocket.send(gzip(first).toByteString())
+                webSocket.send(gzip(second).toByteString())
+            }
+        }))
+        val session = MediaStreamServer.prepareWebSocket(wsUrl(), emptyMap())
+        val (status, body) = tvGet(session, 188 * 5)
+        assertEquals(200, status)
+        assertArrayEquals(first + second, body)
+    }
+
+    @Test
+    fun aMessageThatInflatesForeverIsRejected() {
+        val bomb = gzip(ByteArray(20 * 1024 * 1024))
+        assertTrue(bomb.size < 100_000)
+        assertTrue(runCatching { ByteQueueStream.gunzipIfNeeded(bomb) }.exceptionOrNull() is java.io.IOException)
+    }
+
+    private fun gzip(bytes: ByteArray): ByteArray =
+        ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
 
     @Test
     fun alignToTsSkipsGarbageAndRejectsNonTs() {

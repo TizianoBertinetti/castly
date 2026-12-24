@@ -124,6 +124,56 @@ class DetectedVideoCatalogTest {
     }
 
     @Test
+    fun `master absorbe subvariantes en subcarpetas aunque el archivo incluya playlist en el nombre`() {
+        val base = "https://encoders.example.tv/b9fd370e"
+        val master = "$base/master-live.m3u8"
+        val audio = "$base/4c5f34fa/audio/streamPlaylist-live.m3u8"
+        val v0 = "$base/4c5f34fa/0/streamPlaylist-live.m3u8"
+        val v2 = "$base/4c5f34fa/2/streamPlaylist-live.m3u8"
+
+        // Caso 1: llega master primero y luego las pistas de audio/video
+        val catalog = DetectedVideoCatalog()
+        assertTrue(catalog.onDetected(VideoUrl(master, StreamType.HLS), 1_000L))
+        assertFalse(catalog.onDetected(VideoUrl(audio, StreamType.HLS), 2_000L))
+        assertFalse(catalog.onDetected(VideoUrl(v0, StreamType.HLS), 2_100L))
+        assertFalse(catalog.onDetected(VideoUrl(v2, StreamType.HLS), 2_200L))
+        assertEquals(1, catalog.videos.size)
+        assertEquals(master, catalog.active?.url)
+
+        // Caso 2: llegan las pistas primero y el master después
+        val late = DetectedVideoCatalog()
+        assertTrue(late.onDetected(VideoUrl(audio, StreamType.HLS), 1_000L))
+        assertTrue(late.onDetected(VideoUrl(v2, StreamType.HLS), 1_100L))
+        assertTrue(late.onDetected(VideoUrl(master, StreamType.HLS), 2_000L))
+        assertEquals(1, late.videos.size)
+        assertEquals(master, late.active?.url)
+    }
+
+    @Test
+    fun `master confirmado por contenido absorbe subvariantes y gana sobre variante de otro CDN`() {
+        val masterUrl = "https://site-a.example/v/abc123.m3u8"
+        val subVideo = "https://site-a.example/v/720p/stream.m3u8"
+        val subAudio = "https://site-a.example/v/audio/es.m3u8"
+        val otherCdnVariant = "https://cdn-b.example/media/1080p.m3u8"
+
+        val catalog = DetectedVideoCatalog()
+        // Llega primero la URL genérica (sin "master" ni "playlist") y sus subvariantes
+        assertTrue(catalog.onDetected(VideoUrl(masterUrl, StreamType.HLS), 1_000L))
+        assertTrue(catalog.onDetected(VideoUrl(subVideo, StreamType.HLS), 1_100L))
+        assertTrue(catalog.onDetected(VideoUrl(subAudio, StreamType.HLS), 1_200L))
+        // Luego el sniffer confirma por contenido (#EXT-X-STREAM-INF) que abc123.m3u8 es master
+        assertTrue(catalog.onDetected(VideoUrl(masterUrl, StreamType.HLS, isMasterPlaylist = true), 1_300L))
+        assertEquals(1, catalog.videos.size)
+        assertTrue(catalog.active!!.isMasterPlaylist)
+        assertEquals(masterUrl, catalog.active?.url)
+
+        // Aunque llegue después una variante suelta desde otro CDN, el master confirmado sigue activo #1
+        assertTrue(catalog.onDetected(VideoUrl(otherCdnVariant, StreamType.HLS), 2_000L))
+        assertEquals(2, catalog.videos.size)
+        assertEquals(masterUrl, catalog.active?.url)
+    }
+
+    @Test
     fun `shouldClearCatalogOnNavigation limpia en SPA y reload sin romper hash ni stream directo`() {
         // Cambio real de ruta o query en SPA: limpia
         assertTrue(

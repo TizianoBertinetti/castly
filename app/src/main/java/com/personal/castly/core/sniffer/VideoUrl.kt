@@ -13,6 +13,7 @@ import com.personal.castly.core.stream.TrackLanguage
  * @param pageUrl Página abierta en el navegador al castear (para el informe del cast)
  * @param split video y audio por separado (YouTube en 720p/1080p): se mezclan en el celular
  * @param subtitles subtítulos que ofrece la página, para mandarlos al TV
+ * @param nextPage página del próximo capítulo, si la página lo enlaza (ver NextEpisodeFinder)
  */
 data class VideoUrl(
     val url: String,
@@ -22,8 +23,22 @@ data class VideoUrl(
     val title: String? = null,
     val pageUrl: String? = null,
     val split: SplitStreams? = null,
-    val subtitles: List<SubtitleTrack> = emptyList()
+    val subtitles: List<SubtitleTrack> = emptyList(),
+    /** true cuando el sniffer confirmó por contenido (#EXT-X-STREAM-INF) que este HLS es un master playlist. */
+    val isMasterPlaylist: Boolean = false,
+    val nextPage: String? = null
 ) {
+    /** Todavía no es un video: es la página del próximo capítulo, que hay que abrir para encontrarlo. */
+    val isPendingPage: Boolean get() = type == StreamType.UNKNOWN && url == pageUrl
+
+    /** El próximo capítulo como [isPendingPage], con el mismo User-Agent (celular o escritorio). */
+    fun nextEpisode(): VideoUrl? = nextPage?.let { page ->
+        VideoUrl(
+            url = page, type = StreamType.UNKNOWN, pageUrl = page,
+            headers = headers.filterKeys { it.equals("User-Agent", ignoreCase = true) }
+        )
+    }
+
     /** URL limpia sin query params de tracking para mostrar en la UI */
     val displayUrl: String get() = url.substringBefore('?').takeLast(60)
 }
@@ -71,7 +86,13 @@ data class SplitStreams(
 }
 
 /** Subtítulos de un video (.vtt o .srt). */
-data class SubtitleTrack(val url: String, val language: String? = null, val label: String? = null) {
+data class SubtitleTrack(
+    val url: String,
+    val language: String? = null,
+    val label: String? = null,
+    /** false = solo si se los elige a mano (p. ej. en español cuando el audio ya está en español). */
+    val autoSelect: Boolean = true
+) {
     /** Latino > otro español > el resto, para elegir cuál mandar al TV. */
     val preference: Int get() {
         val name = listOfNotNull(label, url.substringBefore('?').substringBefore('#').substringAfterLast('/')).joinToString(" ")

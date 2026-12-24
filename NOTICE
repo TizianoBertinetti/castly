@@ -51,6 +51,6 @@ No forman parte de los APK distribuidos al usuario final:
 
 - JUnit 4 (`junit:junit`, `testImplementation`) — Eclipse Public License 1.0
 - AndroidX Test JUnit (`androidx.test.ext:junit`, `androidTestImplementation`) — Apache-2.0
-- OkHttp MockWebServer (`com.squareup.okhttp3:mockwebserver`, `testImplementation`) — Apache-2.0
+- OkHttp MockWebServer y OkHttp TLS (`com.squareup.okhttp3:mockwebserver` y `okhttp-tls`, `testImplementation`) — Apache-2.0
 - KotlinX Coroutines Test (`testImplementation`) — Apache-2.0
 - Flask (`tools/requirements.txt`, opcional solo para `tools/simulador_tv.py`) — BSD-3-Clause

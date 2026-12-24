@@ -9,6 +9,7 @@ import com.personal.castly.data.favicons.FaviconStore
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.history.SeriesChoices
+import com.personal.castly.data.history.SiteHealth
 import com.personal.castly.data.iptv.IptvStore
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.ui.quick.CastWidget
@@ -34,6 +35,7 @@ class CastlyApp : Application() {
         CastHistory.init(this)
         CastQueue.init(this)
         SeriesChoices.init(this)
+        SiteHealth.init(this)
         IptvStore.init(this)
         FaviconStore.init(this)
 

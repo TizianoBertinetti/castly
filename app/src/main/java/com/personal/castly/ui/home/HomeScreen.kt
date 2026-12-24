@@ -164,22 +164,45 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val pickLocalVideo = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val source = withContext(Dispatchers.IO) {
-                LocalMediaReader.persistReadPermission(context, uri)
-                LocalMediaReader.openMediaSource(context, uri.toString())
+            val (validVideos, unreadable) = withContext(Dispatchers.IO) {
+                val opened = ArrayList<VideoUrl>(uris.size)
+                var failed = 0
+                for (uri in uris) {
+                    LocalMediaReader.persistReadPermission(context, uri)
+                    val source = LocalMediaReader.openMediaSource(context, uri.toString())
+                    if (source == null) {
+                        failed++
+                    } else {
+                        opened += VideoUrl(
+                            url = uri.toString(),
+                            type = StreamType.MP4,
+                            title = source.displayName ?: "Video del teléfono"
+                        )
+                    }
+                }
+                opened to failed
             }
-            if (source == null) {
-                onShowSnackbar("No se pudo abrir ese archivo de video")
-            } else {
-                directVideoPending = VideoUrl(
-                    url = uri.toString(),
-                    type = StreamType.MP4,
-                    title = source.displayName ?: "Video del teléfono"
-                )
+            when {
+                validVideos.isEmpty() -> {
+                    onShowSnackbar(
+                        if (uris.size == 1) "No se pudo abrir ese archivo de video"
+                        else "No se pudieron abrir los archivos de video seleccionados"
+                    )
+                }
+                uris.size == 1 -> {
+                    directVideoPending = validVideos.first()
+                }
+                else -> {
+                    val batch = CastQueue.addAll(validVideos)
+                    onShowSnackbar(formatMultiLocalQueueMessage(batch, unreadable))
+                    if (batch.added > 0 && !castSession.isCasting) {
+                        showQueueSheet = true
+                    }
+                }
             }
         }
     }
@@ -645,7 +668,7 @@ private fun HomeHeader(
             ) {
                 SourceButton(Icons.Filled.QrCode2, "TV con QR", "Receptor web por QR", labeled, isWebReceiverConnected, onOpenWebReceiver)
                 SourceButton(Icons.AutoMirrored.Filled.ScreenShare, "Mi pantalla", "Transmitir pantalla", labeled, false, onOpenScreenMirror)
-                SourceButton(Icons.Default.FolderOpen, "Mis videos", "Video del celular", labeled, false, onPickLocalVideo)
+                SourceButton(Icons.Default.FolderOpen, "Mis videos", "Videos del celular", labeled, false, onPickLocalVideo)
                 SourceButton(Icons.Default.LiveTv, "Canales", "Listas IPTV", labeled, false, onOpenIptv)
             }
         }
@@ -1059,4 +1082,28 @@ private fun SiteDialog(
             ) { Text("Cancelar") }
         }
     )
+}
+
+internal fun formatMultiLocalQueueMessage(
+    batch: CastQueue.BatchAddResult,
+    unreadableCount: Int = 0
+): String {
+    if (batch.added > 0) {
+        val base = if (batch.added == 1) {
+            "1 video agregado a la cola (${batch.queueSize} en espera)"
+        } else {
+            "${batch.added} videos agregados a la cola (${batch.queueSize} en espera)"
+        }
+        return when {
+            batch.skippedFull > 0 -> "$base · cola llena (máximo ${CastQueue.MAX_ITEMS})"
+            unreadableCount == 1 -> "$base · 1 archivo no se pudo abrir"
+            unreadableCount > 1 -> "$base · $unreadableCount archivos no se pudieron abrir"
+            else -> base
+        }
+    }
+    return when {
+        batch.skippedFull > 0 -> "La cola está llena (máximo ${CastQueue.MAX_ITEMS} videos)"
+        batch.duplicates > 0 -> "Esos videos ya estaban en la cola"
+        else -> "No se pudieron abrir los archivos de video seleccionados"
+    }
 }

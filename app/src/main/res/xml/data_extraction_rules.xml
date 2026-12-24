@@ -6,24 +6,28 @@
         <exclude domain="file" path="historial_de_envios.txt" />
         <exclude domain="file" path="cola_de_reproduccion.txt" />
         <exclude domain="file" path="elecciones_por_serie.txt" />
+        <exclude domain="file" path="estado_de_sitios.txt" />
         <exclude domain="file" path="subtitulos" />
         <exclude domain="file" path="ultimo_envio_al_tv.txt" />
         <exclude domain="file" path="adblock" />
         <exclude domain="file" path="iptv" />
         <exclude domain="file" path="favicons" />
         <exclude domain="sharedpref" path="castly_settings.xml" />
+        <exclude domain="sharedpref" path="android_tv_remote.xml" />
         <exclude domain="root" path="app_webview" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="historial_de_envios.txt" />
         <exclude domain="file" path="cola_de_reproduccion.txt" />
         <exclude domain="file" path="elecciones_por_serie.txt" />
+        <exclude domain="file" path="estado_de_sitios.txt" />
         <exclude domain="file" path="subtitulos" />
         <exclude domain="file" path="ultimo_envio_al_tv.txt" />
         <exclude domain="file" path="adblock" />
         <exclude domain="file" path="iptv" />
         <exclude domain="file" path="favicons" />
         <exclude domain="sharedpref" path="castly_settings.xml" />
+        <exclude domain="sharedpref" path="android_tv_remote.xml" />
         <exclude domain="root" path="app_webview" />
     </device-transfer>
 </data-extraction-rules>

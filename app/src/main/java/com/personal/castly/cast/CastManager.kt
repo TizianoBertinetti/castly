@@ -1,6 +1,8 @@
 package com.personal.castly.cast
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.content.Intent
 import android.os.PowerManager
 import android.util.Log
@@ -29,7 +31,11 @@ import com.personal.castly.core.stream.WebSubtitleSize
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastHistoryEntry
 import com.personal.castly.data.history.CastQueue
+import com.personal.castly.data.settings.EpisodeSupport
+import com.personal.castly.ui.browser.EpisodePageLoader
+import com.personal.castly.core.resolver.PageVideoResolver
 import com.personal.castly.data.history.SeriesChoices
+import com.personal.castly.data.history.SiteHealth
 import com.personal.castly.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +79,15 @@ data class CastSessionState(
     /** true cuando se está transmitiendo la pantalla del teléfono en vivo por MediaProjection. */
     val isScreenMirroring: Boolean = false,
     /** true cuando el destino activo es el receptor web local (`/tv`). */
-    val isWebReceiver: Boolean = false
+    val isWebReceiver: Boolean = false,
+    /** true cuando el stream actual es una transmisión en vivo (HLS sin ENDLIST, WebSocket o espejo). */
+    val isLive: Boolean = false,
+    /** Ventana DVR retrocedible en vivo (ms); 0 si el vivo no admite retroceder. */
+    val liveDvrMs: Long = 0L,
+    /** Cuántos ms detrás del borde en vivo está reproduciendo ahora (`0` = en vivo). */
+    val liveBehindMs: Long = 0L,
+    /** La página del video enlaza al próximo capítulo: "Siguiente" anda aunque la cola esté vacía. */
+    val hasNextEpisode: Boolean = false
 )
 
 /** Un cast que salió mal: qué decirle al usuario, el informe de diagnóstico y si puede reintentarse. */
@@ -128,11 +142,15 @@ object CastManager {
     val webReceiverState: StateFlow<WebReceiverState> = WebReceiverHub.state
     /** Preferencias visuales y de velocidad vigentes del receptor web. */
     val webDisplayPrefs: StateFlow<WebReceiverDisplayPrefs> = WebReceiverHub.displayPrefs
+    /** Estado del audio reproducido en el celular / dispositivo Bluetooth sincronizado con el TV. */
+    val phoneAudioState: StateFlow<PhoneAudioState> = PhoneAudioSync.state
 
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
         LanNetwork.init(app)
+        PhoneAudioSync.init(app)
+        AndroidTvRemoteController.init(app)
         WebReceiverHub.initDisplayPrefs(AppSettings.webDisplayPrefs())
         MediaStreamServer.assetProvider = { name ->
             if (name !in WEB_RECEIVER_ASSETS) null
@@ -151,6 +169,14 @@ object CastManager {
     fun setWebPlaybackRate(rate: Float) {
         WebReceiverHub.setPlaybackRate(rate)
     }
+
+    /** Activa o desactiva el audio en el celular/Bluetooth (silenciando el TV automáticamente). */
+    fun setPhoneAudioEnabled(enabled: Boolean) = PhoneAudioSync.setEnabled(enabled)
+
+    /** Ajusta el desfase de sincronización del audio por celular/Bluetooth en milisegundos. */
+    fun adjustPhoneAudioOffset(deltaMs: Long) = PhoneAudioSync.adjustOffset(deltaMs)
+
+    fun resetPhoneAudioOffset() = PhoneAudioSync.resetOffset()
 
     /** Ajusta el encuadre del video en el navegador receptor conectado y lo guarda en preferencias. */
     fun setWebAspectFit(aspectFit: WebAspectFit) {
@@ -277,6 +303,7 @@ object CastManager {
     fun startCast(device: DiscoveredDevice, video: VideoUrl, choice: StreamChoice? = null) {
         if (appContext == null) return
         lastUsedWasWebReceiver = WebReceiverController.isWebReceiver(device)
+        LastTv.use(device.locationUrl, device.friendlyName)
         engine.startCast(device, video, choice)
     }
 
@@ -289,6 +316,7 @@ object CastManager {
     ) {
         val context = appContext ?: return
         lastUsedWasWebReceiver = WebReceiverController.isWebReceiver(device)
+        LastTv.use(device.locationUrl, device.friendlyName)
         engine.startScreenMirror(device, "Pantalla del teléfono", config.maxHeight) { onSystemStop ->
             CastPlaybackService.prepareMediaProjectionStart()
             try {
@@ -321,6 +349,9 @@ object CastManager {
 
     fun currentCastVideo(): VideoUrl? = engine.currentCastVideo()
 
+    /** El TV al que se está mandando ahora (null si no hay cast activo). */
+    fun currentDevice(): DiscoveredDevice? = engine.currentDevice()
+
     fun retryLastCast() {
         if (appContext == null) return
         engine.retryLastCast()
@@ -343,6 +374,25 @@ object CastManager {
             !ChromecastController.isChromecastLocation(tvLocation)
 
     fun canConvertForCurrentTv(): Boolean = canConvertFor(engine.currentTvLocation)
+
+    /** Anota si la página anduvo. Sin internet en el celular no se sabe: ese envío no cuenta. */
+    private fun recordSite(report: CastReport) {
+        if (report.reachedPlaying) SiteHealth.record(report.video.pageUrl, worked = true)
+        else if (report.siteFault && hasInternet()) SiteHealth.record(report.video.pageUrl, worked = false)
+    }
+
+    private fun hasInternet(): Boolean {
+        val connectivity = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }
+
+    private fun siteWarningFor(video: VideoUrl): String? {
+        val host = SiteHealth.hostOf(video.pageUrl) ?: return null
+        val site = SiteHealth.mostUsed(Int.MAX_VALUE).firstOrNull { it.host == host && it.broken } ?: return null
+        return "Ojo: los últimos ${site.failsInARow} envíos desde $host fallaron, y antes andaba. " +
+            "Puede que el sitio haya cambiado: probá con otro mientras tanto."
+    }
 
     /** Guarda lo que eligió el usuario para esa TV, y para los próximos capítulos de la misma serie. */
     fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) {
@@ -369,6 +419,15 @@ object CastManager {
     fun probeOptions(video: VideoUrl): StreamOptions {
         val context = appContext ?: return StreamOptions()
         return preparer.probeOptions(video, BrowserIdentity.userAgent(context))
+    }
+
+    /**
+     * Como [probeOptions], pero si el video viene de historial o cola sin pistas resueltas
+     * (p. ej. Vimeo), resuelve la página para mostrar calidades y audios en [CastDeviceSheet].
+     */
+    suspend fun probeOptionsForSheet(video: VideoUrl): StreamOptions {
+        val context = appContext ?: return StreamOptions()
+        return preparer.probeOptionsForSheet(video, BrowserIdentity.userAgent(context))
     }
 
     /** Headers de origen para preview local (User-Agent, Referer, Origin y los capturados del stream). */
@@ -416,20 +475,21 @@ object CastManager {
     }
 
     /**
-     * La última TV a la que se mandó algo, si contesta ahora (se le pide la descripción directo, sin
-     * buscar por la red: tarda menos de un segundo). Si la última usada fue un navegador web conectado
-     * o no responde ningún DLNA y hay un navegador activo, lo devuelve. null si no hay o está apagada.
+     * La TV elegida en este uso de la app ([LastTv]), si contesta ahora (vence a los 30 min sin
+     * usarla o al cerrar la app). null si no hay, venció o está apagada.
      */
     fun lastTvIfReachable(): DiscoveredDevice? {
         pruneWebReceiverIfExpired()
-        val web = WebReceiverController.activeDevice()
-        if (lastUsedWasWebReceiver && web != null) return web
-        val location = AppSettings.knownTvLocations().firstOrNull()
-        val tv = location?.let {
-            if (ChromecastController.isChromecastLocation(it)) ChromecastDiscovery.probeKnown(it)
-            else SsdpDiscovery.describe(it, null)
+        val chosen = LastTv.current() ?: return null
+        val location = chosen.location
+        if (WebReceiverController.isWebReceiverLocation(location)) {
+            return WebReceiverController.activeDevice()
         }
-        return tv ?: web
+        return if (ChromecastController.isChromecastLocation(location)) {
+            ChromecastDiscovery.probeKnown(location)
+        } else {
+            SsdpDiscovery.describe(location, null)
+        }
     }
 
     /**
@@ -439,6 +499,7 @@ object CastManager {
     fun startRecast(device: DiscoveredDevice, entry: CastHistoryEntry, fromStart: Boolean = false, choice: StreamChoice? = null) {
         if (appContext == null) return
         lastUsedWasWebReceiver = WebReceiverController.isWebReceiver(device)
+        LastTv.use(device.locationUrl, device.friendlyName)
         engine.startRecast(device, entry.toVideoUrl(), fromStart, choice)
     }
 
@@ -446,11 +507,15 @@ object CastManager {
     fun startQueued(device: DiscoveredDevice, video: VideoUrl, choice: StreamChoice? = null) {
         if (appContext == null) return
         lastUsedWasWebReceiver = WebReceiverController.isWebReceiver(device)
+        LastTv.use(device.locationUrl, device.friendlyName)
         engine.startRecast(device, video, fromStart = false, choice = choice)
     }
 
-    /** Pasa al próximo de la cola ahora (botón "Siguiente" del control remoto). */
+    /** Pasa al próximo de la cola, o al próximo capítulo, ahora (botón "Siguiente" del control remoto). */
     fun playNext() = engine.playNext()
+
+    /** El navegador encontró el próximo capítulo de [pageUrl], que puede ser lo que se está viendo. */
+    fun onNextEpisodeFound(pageUrl: String, nextPage: String) = engine.onNextEpisodeFound(pageUrl, nextPage)
 
     /** Vuelve al video anterior guardado temporalmente (hasta 3 minutos después de cambiar). */
     fun playPrevious() = engine.playPrevious()
@@ -518,8 +583,14 @@ object CastManager {
 
     fun seekTo(positionMs: Long, debounceMs: Long = 0L) = engine.seekTo(positionMs, debounceMs)
 
-    /** Saltos relativos de los botones -10s / +10s. */
+    /** Saltos relativos de los botones -10s / +10s (en VOD y en vivos con DVR). */
     fun skip(deltaMs: Long) = engine.skip(deltaMs)
+
+    /** Retrocede o adelanta dentro de la ventana DVR de un vivo (`behindMs = 0` = borde en vivo). */
+    fun seekLiveBehind(behindMs: Long, debounceMs: Long = 0L) = engine.seekLiveBehind(behindMs, debounceMs)
+
+    /** Vuelve al borde en vivo de la transmisión actual. */
+    fun goLive() = engine.goLive()
 
     /** Volumen absoluto 0-100 desde la barra; se puede llamar en cada movimiento del dedo. */
     fun setVolume(level: Int) = engine.setVolume(level)
@@ -656,7 +727,10 @@ object CastManager {
         override fun seekHls(session: MediaStreamServer.Session, targetSec: Double) =
             MediaStreamServer.seekHls(session, targetSec)
 
-        override fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track) =
+        override fun seekLiveHls(session: MediaStreamServer.Session, behindSec: Double) =
+            MediaStreamServer.seekLiveHls(session, behindSec)
+
+        override fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track?) =
             MediaStreamServer.withSubtitles(session, track)
 
         override fun upstreamHeaders(video: VideoUrl): Map<String, String> {
@@ -685,7 +759,40 @@ object CastManager {
             cancelled: () -> Boolean
         ) = preparer.loadSubtitles(video, stream, headers, choice, AppSettings.subtitlesEnabled.value, cancelled)
 
-        override suspend fun freshVideo(video: VideoUrl) = preparer.fresh(video, ::showMessage)
+        override suspend fun freshVideo(video: VideoUrl): VideoUrl? {
+            val context = appContext
+            if (context == null || !video.isPendingPage || PageVideoResolver.siteOf(video.url) != null) {
+                val current = preparer.fresh(video, ::showMessage) ?: return null
+                val page = current.pageUrl
+                if (context == null || page == null || withContext(Dispatchers.IO) {
+                        preparer.stillServed(current, BrowserIdentity.userAgent(context))
+                    }
+                ) return current
+                showMessage("El enlace guardado venció: buscando el video de nuevo…")
+                return reopenPage(current) ?: run {
+                    showMessage("No se pudo encontrar el video de nuevo. Abrí la página y mandalo otra vez.")
+                    null
+                }
+            }
+            val found = EpisodePageLoader.load(context, video)
+            AppSettings.setEpisodeSite(video.url, if (found != null) EpisodeSupport.WORKS else EpisodeSupport.FAILED)
+            if (found == null) showMessage("No se pudo abrir solo el próximo episodio. Abrilo en el navegador y mandalo de nuevo.")
+            return found
+        }
+
+        override suspend fun reopenPage(video: VideoUrl): VideoUrl? {
+            val context = appContext ?: return null
+            val page = video.pageUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+            if (PageVideoResolver.siteOf(page) != null) return preparer.fresh(video, ::showMessage)
+            val pending = VideoUrl(
+                url = page, type = StreamType.UNKNOWN, pageUrl = page,
+                headers = video.headers.filterKeys { it.equals("User-Agent", ignoreCase = true) }
+            )
+            // Se conserva la página guardada: es la que identifica a esta entrada del historial
+            return EpisodePageLoader.load(context, pending)?.let { found ->
+                found.copy(title = video.title ?: found.title, pageUrl = page, nextPage = found.nextPage ?: video.nextPage)
+            }
+        }
 
         override fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl) = this@CastManager.savedChoiceFor(device, video)
         override fun rememberTv(locationUrl: String) {
@@ -703,6 +810,7 @@ object CastManager {
             CastHistory.updateProgress(pageUrl, streamUrl, positionMs, durationMs)
 
         override fun nextFromQueue() = CastQueue.next()
+        override fun autoNextEpisode() = AppSettings.autoNextEpisode.value
         override fun takeFromQueue(video: VideoUrl) = CastQueue.take(video)
         override fun prependToQueue(video: VideoUrl) = CastQueue.prepend(video)
 
@@ -713,7 +821,11 @@ object CastManager {
         override fun showMessage(message: String) = this@CastManager.showMessage(message)
         override fun openReport(device: DiscoveredDevice, video: VideoUrl) = reportStore.open(device, video)
         override fun activeReport() = reportStore.current
-        override fun closeReport(report: CastReport, result: String) = reportStore.close(report, result)
+        override fun closeReport(report: CastReport, result: String): String? {
+            val first = report.result == null
+            return reportStore.close(report, result).also { if (first) recordSite(report) }
+        }
+        override fun siteWarning(video: VideoUrl): String? = siteWarningFor(video)
         override fun nowMs() = System.currentTimeMillis()
 
         override fun isInteractive(): Boolean {

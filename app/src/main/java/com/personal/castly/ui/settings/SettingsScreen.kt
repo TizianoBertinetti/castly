@@ -48,7 +48,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TouchApp
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.filled.RemoveModerator
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnLock
@@ -123,6 +126,9 @@ import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.history.SeriesChoices
+import com.personal.castly.data.history.SiteHealth
+import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.ErrorOutline
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.data.settings.AppTheme
 import com.personal.castly.data.settings.SearchEngine
@@ -160,7 +166,10 @@ fun SettingsScreen(
     val appTheme by AppSettings.appTheme.collectAsStateWithLifecycle()
     val uiScale by AppSettings.uiScale.collectAsStateWithLifecycle()
     val castToLastTv by AppSettings.castToLastTv.collectAsStateWithLifecycle()
+    val volumeKeysControlTv by AppSettings.volumeKeysControlTv.collectAsStateWithLifecycle()
+    val autoNextEpisode by AppSettings.autoNextEpisode.collectAsStateWithLifecycle()
     val subtitles by AppSettings.subtitlesEnabled.collectAsStateWithLifecycle()
+    val lowLatencyLive by AppSettings.lowLatencyLive.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     var batteryUnrestricted by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
@@ -245,10 +254,26 @@ fun SettingsScreen(
         SettingsGroup("Envío al TV") {
             SwitchRow(
                 title = "Mandar directo a la última TV",
-                subtitle = "Si el último TV que usaste está prendido, el botón de enviar lo usa sin preguntar. Para elegir otro, tocá \"Cambiar TV\" en el control remoto.",
+                subtitle = "Si usaste una tele hace menos de 30 minutos y está prendida, el botón de enviar la usa sin preguntar. Al cerrar la app se vuelve a elegir. Para cambiarla, tocá \"Cambiar TV\" en el control remoto.",
                 checked = castToLastTv,
                 onCheckedChange = AppSettings::setCastToLastTv,
                 leadingIcon = Icons.Default.Tv
+            )
+            GroupDivider()
+            SwitchRow(
+                title = "Siguiente episodio automático",
+                subtitle = "Al terminar un capítulo, busca el próximo en la misma página y lo manda al TV. Si hay videos en la cola, van primero.",
+                checked = autoNextEpisode,
+                onCheckedChange = AppSettings::setAutoNextEpisode,
+                leadingIcon = Icons.Default.SkipNext
+            )
+            GroupDivider()
+            SwitchRow(
+                title = "Botones de volumen para el TV",
+                subtitle = "Mientras enviás un video, los botones de volumen del celular suben y bajan el TV. Apagalo para que manejen el celular.",
+                checked = volumeKeysControlTv,
+                onCheckedChange = AppSettings::setVolumeKeysControlTv,
+                leadingIcon = Icons.AutoMirrored.Filled.VolumeUp
             )
             GroupDivider()
             SwitchRow(
@@ -257,6 +282,14 @@ fun SettingsScreen(
                 checked = subtitles,
                 onCheckedChange = AppSettings::setSubtitlesEnabled,
                 leadingIcon = Icons.Default.Subtitles
+            )
+            GroupDivider()
+            SwitchRow(
+                title = "Baja latencia en vivos",
+                subtitle = "Reduce al mínimo el atraso en partidos y canales en vivo arrancando en el último segmento y recargando más rápido. Si se traba en tu Wi-Fi, apagalo.",
+                checked = lowLatencyLive,
+                onCheckedChange = AppSettings::setLowLatencyLive,
+                leadingIcon = Icons.Default.Bolt
             )
             GroupDivider()
             ClickRow(
@@ -393,6 +426,22 @@ fun SettingsScreen(
         }
 
 
+        val usedSites = remember { SiteHealth.mostUsed(MAX_SITES_SHOWN) }
+        if (usedSites.isNotEmpty()) SettingsGroup("Tus sitios más usados") {
+            usedSites.forEachIndexed { i, site ->
+                if (i > 0) GroupDivider()
+                val lastWorked = DateUtils.getRelativeTimeSpanString(site.lastWorkedMs, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS)
+                ClickRow(
+                    title = site.host,
+                    subtitle = if (site.broken) "Dejó de andar: los últimos ${site.failsInARow} envíos fallaron. Último bueno: $lastWorked."
+                    else "Anda. Último envío bueno: $lastWorked.",
+                    onClick = { onOpenUrl("https://${site.host}") },
+                    leadingIcon = if (site.broken) Icons.Default.ErrorOutline else Icons.Default.CheckCircleOutline,
+                    danger = site.broken
+                )
+            }
+        }
+
         SettingsGroup("Avanzado") {
             ClickRow(
                 title = "Mandar informe del último envío al TV",
@@ -524,7 +573,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Borrar datos de navegación") },
-            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos, lo elegido en cada serie, los subtítulos bajados, el informe del último envío y la cola de reproducción. Tus sitios guardados no se tocan.") },
+            text = { Text("Se cierran las sesiones iniciadas en las páginas y se borran cookies, caché, el historial de últimos envíos, lo elegido en cada serie, cómo anduvo cada sitio, los subtítulos bajados, el informe del último envío y la cola de reproducción. Tus sitios guardados no se tocan.") },
             confirmButton = {
                 Button(onClick = {
                     clearBrowsingData(context)
@@ -997,8 +1046,10 @@ private fun addTile(context: Context, onShowSnackbar: (String) -> Unit) {
 /** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView, historial, cola e informe de envíos. */
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
+    AppSettings.clearEpisodeSites()
     CastQueue.clear()
     SeriesChoices.clear()
+    SiteHealth.clear()
     AppSettings.setSubtitleAccountToken(null)
     LocalMediaReader.subtitleFolder(context).listFiles()?.forEach { it.delete() }
     CastManager.clearReport()
@@ -1013,3 +1064,5 @@ private fun clearBrowsingData(context: Context) {
         destroy()
     }
 }
+
+private const val MAX_SITES_SHOWN = 6

@@ -73,6 +73,7 @@ import com.personal.castly.cast.CastManager
 import com.personal.castly.cast.ChromecastController
 import com.personal.castly.cast.DiscoveredDevice
 import com.personal.castly.cast.LanNetwork
+import com.personal.castly.cast.LastTv
 import com.personal.castly.cast.ScreenMirrorConfig
 import com.personal.castly.cast.WebReceiverController
 import com.personal.castly.data.settings.AppSettings
@@ -106,7 +107,7 @@ fun ScreenMirrorSheet(
 
     val webState by CastManager.webReceiverState.collectAsStateWithLifecycle()
     val connectedWebDevice = remember(webState.connected) { WebReceiverController.activeDevice() }
-    val lastLocation = remember { AppSettings.knownTvLocations().firstOrNull() }
+    val lastLocation = remember { LastTv.current()?.location }
     val sortedDevices = remember(devices) {
         devices
             .filterNot { ChromecastController.isChromecast(it) }

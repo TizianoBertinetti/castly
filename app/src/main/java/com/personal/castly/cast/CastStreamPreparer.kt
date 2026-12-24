@@ -41,6 +41,8 @@ internal interface StreamBackend {
         url: String, headers: Map<String, String>, stats: StreamStats, conversion: Conversion, hasSubtitles: Boolean
     ): MediaStreamServer.Session? = null
     fun loadSubtitles(url: String, headers: Map<String, String>, cancelled: () -> Boolean): List<Subtitles.Cue>?
+    /** false solo si el servidor contesta que no (4xx); sin conexión no se sabe y vale true. */
+    fun isServed(url: String, headers: Map<String, String>): Boolean = true
     fun liveSubtitles(url: String, headers: Map<String, String>): Subtitles.LiveSource? = null
     fun resolveSite(pageUrl: String): PageVideoResolver.Site?
     suspend fun resolvePage(pageUrl: String): PageVideoResolver.Resolution
@@ -95,6 +97,14 @@ internal class DefaultStreamBackend(
         return MediaStreamServer.loadSubtitles(url, headers, cancelled)
     }
 
+    override fun isServed(url: String, headers: Map<String, String>): Boolean = try {
+        UpstreamClient(publicOnly = true, cookieProvider = cookieProvider()).execute(url, headers, "bytes=0-0", timeoutMs = 8_000L).use { it.code !in GONE_CODES }
+    } catch (e: IOException) {
+        true
+    }
+
+    private companion object { val GONE_CODES = setOf(401, 403, 404, 410) }
+
     override fun liveSubtitles(url: String, headers: Map<String, String>): Subtitles.LiveSource =
         MediaStreamServer.liveSubtitles(url, headers)
 
@@ -119,6 +129,14 @@ internal class CastStreamPreparer(
 
     @Volatile
     private var cachedProbe: Triple<String, Long, StreamOptions>? = null
+
+    /** Los últimos subtítulos bajados: cambiar el desfase o la calidad no los vuelve a pedir. */
+    @Volatile
+    private var cachedCues: Pair<String, List<Subtitles.Cue>>? = null
+
+    private fun cuesFor(url: String, headers: Map<String, String>, cancelled: () -> Boolean): List<Subtitles.Cue>? =
+        cachedCues?.takeIf { it.first == url }?.second
+            ?: backend.loadSubtitles(url, headers, cancelled)?.also { cachedCues = url to it }
 
     /**
      * Headers para el CDN. Las URLs detectadas por JS no traen headers, así que reconstruimos
@@ -179,7 +197,7 @@ internal class CastStreamPreparer(
     }
 
     private fun optionsOf(video: VideoUrl, userAgent: String): StreamOptions {
-        val spanishSubs = video.subtitles.any { it.preference >= 2 }
+        val spanishSubs = video.subtitles.any { it.preference >= 2 && it.autoSelect }
         val pageSubs = pageSubtitleOptions(video)
         if (isLocalMediaUri(video.url)) return StreamOptions(hasSpanishSubtitles = spanishSubs, subtitles = pageSubs)
         video.split?.let { split ->
@@ -217,6 +235,29 @@ internal class CastStreamPreparer(
             Log.w(TAG, "No se pudieron ver las opciones del video: ${e.message}")
             StreamOptions(hasSpanishSubtitles = spanishSubs, subtitles = pageSubs)
         }
+    }
+
+    /**
+     * Como [probeOptions], pero si el video viene de historial o cola sin pistas [SplitStreams]
+     * y pertenece a un sitio con resolver (p. ej. Vimeo), refresca la página para mostrar
+     * calidades, audios y subtítulos antes de elegir TV.
+     */
+    suspend fun probeOptionsForSheet(video: VideoUrl, userAgent: String): StreamOptions {
+        val direct = probeOptions(video, userAgent)
+        if (video.split != null || direct.heights.size > 1 || direct.audios.size > 1) return direct
+        val page = video.pageUrl?.takeIf { backend.resolveSite(it) != null } ?: return direct
+        val resolved = when (val res = backend.resolvePage(page)) {
+            is PageVideoResolver.Resolution.Found -> res.video.copy(
+                title = video.title ?: res.video.title,
+                subtitles = (video.subtitles + res.video.subtitles).distinctBy { it.url }
+            )
+            is PageVideoResolver.Resolution.Failed -> return direct
+        }
+        val probed = probeOptions(resolved, userAgent)
+        return probed.copy(
+            hasSpanishSubtitles = probed.hasSpanishSubtitles || direct.hasSpanishSubtitles,
+            subtitles = (direct.subtitles + probed.subtitles).distinctBy { it.url }
+        )
     }
 
     private fun pageSubtitleOptions(video: VideoUrl): List<SubtitleOption> =
@@ -266,7 +307,9 @@ internal class CastStreamPreparer(
                 Log.w(TAG, "No se pudo armar video + audio separados (${e.message}): se intenta fallback con audio")
                 report.step("Video y audio separados no se pudieron preparar (${e.message}): se intenta fallback con audio")
                 if (video.type == StreamType.HLS || video.url.contains(".m3u8", ignoreCase = true)) {
-                    val hlsSession = backend.prepareHls(video.url, headers, report.stats, effective)
+                    // Mismo idioma que iba a sonar: el HLS solo, por defecto, elegiría el doblaje al español
+                    val sameAudio = effective.copy(audioKey = choice.audioKey ?: chosen.audio?.key)
+                    val hlsSession = backend.prepareHls(video.url, headers, report.stats, sameAudio)
                     return hlsSession to hlsSession.hls?.variant?.height
                 }
                 backend.prepareProgressive(video.url, headers, report.stats) to null
@@ -332,7 +375,7 @@ internal class CastStreamPreparer(
         if (stream.hls?.playlist?.isLive == true) return liveSubtitles(stream, headers, choice, subtitlesEnabledDefault, shift)
         if (explicitUrl != null) {
             val cues = try {
-                backend.loadSubtitles(explicitUrl, headers, cancelled)
+                cuesFor(explicitUrl, headers, cancelled)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -357,7 +400,7 @@ internal class CastStreamPreparer(
         val hasSpanish = video.subtitles.any { it.preference >= 2 } || hls?.subtitles.orEmpty().any { it.preference >= 2 }
         val pageSubtitles = (if (wantsAny && !hasSpanish) identifySubtitles(video, headers, cancelled) else video).subtitles
         val candidates = buildList {
-            pageSubtitles.filter { it.preference >= 2 && isHttpUrl(it.url) }
+            pageSubtitles.filter { it.preference >= 2 && isHttpUrl(it.url) && (it.autoSelect || choice.subtitles == true) }
                 .forEach { add(Triple(it.preference, it.url, it.language ?: it.label)) }
             if (wantsAny) {
                 hls?.subtitles?.forEach { rendition ->
@@ -371,7 +414,7 @@ internal class CastStreamPreparer(
         for ((_, url, language) in candidates.take(MAX_SUBTITLE_TRIES)) {
             if (cancelled()) return null
             val cues = try {
-                backend.loadSubtitles(url, headers, cancelled)
+                cuesFor(url, headers, cancelled)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -381,6 +424,15 @@ internal class CastStreamPreparer(
             if (cues != null) return Subtitles.Track(cues, url, language, shiftMs = shift)
         }
         return null
+    }
+
+    /**
+     * false si el enlace guardado ya no sirve (venció o lo borraron). Solo hace falta en archivos: un
+     * HLS o DASH vencido falla al prepararlo, pero un MP4 recién fallaría en el TV.
+     */
+    fun stillServed(video: VideoUrl, userAgent: String): Boolean {
+        if (video.type != StreamType.MP4 || video.split != null || !isHttpUrl(video.url)) return true
+        return backend.isServed(video.url, upstreamHeaders(userAgent, video))
     }
 
     /** En vivo solo los puede mostrar el celular, dibujados: una TV baja el archivo una sola vez, al empezar. */

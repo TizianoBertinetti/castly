@@ -24,9 +24,12 @@ object ChromecastController {
 
     fun mimeTypesFor(candidates: List<String>): List<String> = candidates
 
+    /** Cómo nombrar el equipo en la UI y en los mensajes: un Google TV no es "un Chromecast" para el usuario. */
+    fun kindLabel(device: DiscoveredDevice): String = if (device.androidTvRemote) "Google TV" else "Chromecast"
+
     fun knownProtocolInfo(device: DiscoveredDevice): String {
-        val model = device.modelName.takeIf { it.isNotBlank() } ?: "Chromecast"
-        return "Google Cast V2 ($model)"
+        val model = device.modelName.takeIf { it.isNotBlank() } ?: kindLabel(device)
+        return if (device.androidTvRemote) "Google Cast V2 ($model, Google TV)" else "Google Cast V2 ($model)"
     }
 
     suspend fun cast(
@@ -92,7 +95,7 @@ object ChromecastController {
         onMimeSelected(contentType)
 
         try {
-            trace("Conectando con Chromecast '${device.friendlyName}' (${endpoint.host}:${endpoint.port})…")
+            trace("Conectando con ${kindLabel(device)} '${device.friendlyName}' (${endpoint.host}:${endpoint.port})…")
             val client = getOrConnectClient(endpoint)
             trace("Abriendo receptor de video y cargando stream ($contentType)…")
             val loadResult = client.load(
@@ -102,18 +105,20 @@ object ChromecastController {
                 isLive = isLive,
                 startTimeSec = startTimeSec,
                 hlsSegmentFormat = hlsSegmentFormat,
-                subtitlesVttUrl = subtitlesVttUrl
+                subtitlesVttUrl = subtitlesVttUrl,
+                subtitlesLanguage = session?.subtitles?.language
             )
+            if (loadResult.isFailure) trace("Lo que mandó el TV: ${client.inboundSummary()}")
             if (loadResult.isSuccess) {
-                trace("Chromecast aceptó el video")
+                trace("${kindLabel(device)} aceptó el video")
                 DlnaController.CastResult.Ok
             } else {
-                val msg = loadResult.exceptionOrNull()?.message ?: "Chromecast no pudo reproducir este video."
-                trace("Chromecast rechazó el envío: $msg")
+                val msg = loadResult.exceptionOrNull()?.message ?: "${kindLabel(device)} no pudo reproducir este video."
+                trace("${kindLabel(device)} rechazó el envío: $msg")
                 DlnaController.CastResult.Failed(msg)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Error conectando o enviando a Chromecast ${device.friendlyName}: ${e.message}")
+            Log.w(TAG, "Error conectando o enviando a ${kindLabel(device)} ${device.friendlyName}: ${e.message}")
             closeClientFor(endpoint)
             DlnaController.CastResult.Failed(
                 e.message ?: "No se pudo conectar con '${device.friendlyName}'. Verificá que siga en el mismo Wi-Fi."

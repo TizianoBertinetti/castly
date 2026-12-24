@@ -322,5 +322,7 @@ data class DiscoveredDevice(
     val connectionManagerControlUrl: String = "",
     val modelNumber: String = "",
     /** Header Server de la descripción: el software DLNA del TV (para el informe de un cast). */
-    val server: String = ""
+    val server: String = "",
+    /** Equipo Google Cast que además expone el control remoto de Android TV / Google TV (puerto 6466). */
+    val androidTvRemote: Boolean = false
 )

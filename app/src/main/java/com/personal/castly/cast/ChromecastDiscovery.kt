@@ -121,11 +121,22 @@ object ChromecastDiscovery {
         val found = ConcurrentHashMap<String, DiscoveredDevice>()
         val seenServices = ConcurrentHashMap.newKeySet<String>()
         val activeCleanups = ConcurrentHashMap.newKeySet<() -> Unit>()
+        val tvProbes = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
 
         fun registerDevice(device: DiscoveredDevice) {
             devices[device.id] = device
             if (found.putIfAbsent(device.id, device) == null) {
                 onUpdate(sorted(found.values))
+                // Un Google TV / Android TV también atiende el control remoto en el 6466: se lo marca
+                // para mostrarlo como "Google TV" y ofrecer el control de la tele.
+                tvProbes += launch {
+                    if (!device.androidTvRemote && AndroidTvTls.isReachable(device.address)) {
+                        val tv = device.copy(androidTvRemote = true)
+                        devices[tv.id] = tv
+                        found[tv.id] = tv
+                        onUpdate(sorted(found.values))
+                    }
+                }
             }
         }
 
@@ -139,6 +150,7 @@ object ChromecastDiscovery {
         val nsd = context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
         if (nsd == null) {
             delay(400L)
+            tvProbes.forEach { it.join() }
             return@withContext sorted(found.values)
         }
 
@@ -179,6 +191,7 @@ object ChromecastDiscovery {
             if (started) runCatching { nsd.stopServiceDiscovery(listener) }
             if (multicastLock?.isHeld == true) runCatching { multicastLock.release() }
         }
+        tvProbes.forEach { it.join() }
         sorted(found.values)
     }
 

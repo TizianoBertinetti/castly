@@ -35,14 +35,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeMute
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -66,6 +70,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -91,6 +96,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.cast.CastManager
 import com.personal.castly.cast.CastSessionState
+import com.personal.castly.cast.PhoneAudioDrift
+import com.personal.castly.cast.PhoneAudioState
 import com.personal.castly.core.stream.WEB_PLAYBACK_RATES
 import com.personal.castly.core.stream.WebAspectFit
 import com.personal.castly.core.stream.WebReceiverDisplayPrefs
@@ -109,6 +116,7 @@ import kotlinx.coroutines.delay
 private enum class RemoteDockPanel {
     JUMPS,
     TRACKS,
+    PHONE_AUDIO,
     WEB,
     TIMER,
     QUEUE
@@ -153,9 +161,15 @@ fun RemoteControlSheet(
     val choice by CastManager.choice.collectAsStateWithLifecycle()
     val queue by CastQueue.items.collectAsStateWithLifecycle()
     val webDisplay by CastManager.webDisplayPrefs.collectAsStateWithLifecycle()
+    val volumeKeysControlTv by AppSettings.volumeKeysControlTv.collectAsStateWithLifecycle()
+    val phoneAudio by CastManager.phoneAudioState.collectAsStateWithLifecycle()
     val subtitlesEnabled by AppSettings.subtitlesEnabled.collectAsStateWithLifecycle()
+    val lowLatencyLive by AppSettings.lowLatencyLive.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     var activeDock by remember { mutableStateOf<RemoteDockPanel?>(null) }
+    // Si se está mandando a un Google TV, ofrecer también el control de la tele (flechas, Inicio, encendido).
+    val googleTv = remember(sessionState.deviceName) { CastManager.currentDevice()?.takeIf { it.androidTvRemote } }
+    var showTvRemote by remember { mutableStateOf(false) }
 
     val pickLocalSubtitle = rememberLocalSubtitlePicker { uri, label ->
         CastManager.changeChoice(choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label))
@@ -250,6 +264,15 @@ fun RemoteControlSheet(
                                 )
                             }
                         }
+                        if (googleTv != null) {
+                            IconButton(onClick = { showTvRemote = true }) {
+                                Icon(
+                                    Icons.Filled.SettingsRemote,
+                                    contentDescription = "Control de la tele",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -274,7 +297,43 @@ fun RemoteControlSheet(
                         if (!sessionState.isScreenMirroring && choice.maxHeight == null) append(" · automática")
                     }
                 }
-                if (qualityDesc.isNotEmpty()) {
+                if (!sessionState.isScreenMirroring && !options.isEmpty) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDock = if (activeDock == RemoteDockPanel.TRACKS) null else RemoteDockPanel.TRACKS
+                        },
+                        shape = CircleShape,
+                        color = if (activeDock == RemoteDockPanel.TRACKS) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (activeDock == RemoteDockPanel.TRACKS) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (qualityDesc.isNotEmpty()) "$qualityDesc · Calidad y audio" else "Calidad y audio",
+                                style = MaterialTheme.typography.labelMedium.tabular(),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else if (qualityDesc.isNotEmpty()) {
                     Text(
                         text = qualityDesc,
                         style = MaterialTheme.typography.labelMedium.tabular(),
@@ -283,7 +342,7 @@ fun RemoteControlSheet(
                     )
                 }
 
-                val hasNextChip = !sessionState.isScreenMirroring && queue.isNotEmpty()
+                val hasNextChip = !sessionState.isScreenMirroring && (queue.isNotEmpty() || sessionState.hasNextEpisode)
                 val hasResumedChip = !sessionState.isScreenMirroring && sessionState.resumedFromMs != null
                 if ((!sessionState.isScreenMirroring && hasPrevious) || hasNextChip || hasResumedChip) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -319,13 +378,13 @@ fun RemoteControlSheet(
                             }
                         }
                         if (hasNextChip) {
-                            val nextItem = queue.first()
+                            val nextLabel = queue.firstOrNull()?.let { it.title ?: it.displayUrl } ?: "próximo episodio"
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 Text(
-                                    text = "Sigue: ${nextItem.title ?: nextItem.displayUrl}",
+                                    text = "Sigue: $nextLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -357,6 +416,8 @@ fun RemoteControlSheet(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Progreso con burbuja flotante durante el arrastre
+                val hasLiveDvr = sessionState.isLive && sessionState.liveDvrMs > 0L && !sessionState.isScreenMirroring
+                val canJump = sessionState.canSeek || hasLiveDvr
                 if (sessionState.canSeek && sessionState.durationMs > 0) {
                     var dragProgress by remember { mutableStateOf<Float?>(null) }
                     val progress = dragProgress
@@ -422,23 +483,222 @@ fun RemoteControlSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else if (!sessionState.canSeek && !sessionState.isBuffering) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                        Spacer(modifier = Modifier.width(8.dp))
+                } else if (hasLiveDvr) {
+                    var dragLiveProgress by remember { mutableStateOf<Float?>(null) }
+                    val dvrMs = sessionState.liveDvrMs.coerceAtLeast(1L)
+                    val liveProgress = dragLiveProgress
+                        ?: ((dvrMs - sessionState.liveBehindMs).toFloat() / dvrMs.toFloat()).coerceIn(0f, 1f)
+                    val shownBehindMs = dragLiveProgress?.let {
+                        ((1f - it) * dvrMs).toLong().coerceIn(0L, dvrMs)
+                    } ?: sessionState.liveBehindMs
+
+                    val activeDrag = dragLiveProgress
+                    if (activeDrag != null) {
+                        val dragBehindMs = ((1f - activeDrag) * dvrMs).toLong().coerceIn(0L, dvrMs)
+                        val bubbleText = if (dragBehindMs <= 2_000L) "En vivo" else "-${formatTime(dragBehindMs)}"
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val bubbleWidth = 72.dp
+                            val xOffset = ((maxWidth - bubbleWidth) * activeDrag)
+                                .coerceIn(0.dp, (maxWidth - bubbleWidth).coerceAtLeast(0.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                shadowElevation = 2.dp,
+                                modifier = Modifier
+                                    .offset(x = xOffset)
+                                    .widthIn(min = bubbleWidth)
+                            ) {
+                                Text(
+                                    text = bubbleText,
+                                    style = MaterialTheme.typography.labelMedium.tabular(),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                    }
+
+                    Slider(
+                        value = liveProgress,
+                        onValueChange = { dragLiveProgress = it },
+                        onValueChangeFinished = {
+                            dragLiveProgress?.let { fraction ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val targetBehind = ((1f - fraction) * dvrMs).toLong().coerceIn(0L, dvrMs)
+                                if (targetBehind <= 2_000L) {
+                                    CastManager.goLive()
+                                } else {
+                                    CastManager.seekLiveBehind(targetBehind)
+                                }
+                            }
+                            dragLiveProgress = null
+                        },
+                        enabled = !sessionState.isBuffering || dragLiveProgress != null,
+                        colors = sliderColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Línea de tiempo del vivo"
+                                stateDescription = if (shownBehindMs <= 2_000L) "En vivo" else "${formatTime(shownBehindMs)} detrás del vivo"
+                            }
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = if (sessionState.isScreenMirroring) "Transmitiendo pantalla" else "En vivo",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                            text = if (shownBehindMs <= 2_000L) "Inicio -${formatTime(dvrMs)}" else "-${formatTime(shownBehindMs)}",
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val isAtLive = shownBehindMs <= 2_000L
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    if (!sessionState.isBuffering) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        AppSettings.setLowLatencyLive(!lowLatencyLive)
+                                        CastManager.goLive()
+                                    }
+                                },
+                                enabled = !sessionState.isBuffering,
+                                shape = CircleShape,
+                                color = if (lowLatencyLive) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (lowLatencyLive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Baja latencia",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    if (!sessionState.isBuffering) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CastManager.goLive()
+                                    }
+                                },
+                                enabled = !sessionState.isBuffering,
+                                shape = CircleShape,
+                                color = if (isAtLive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = if (isAtLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .background(
+                                                if (isAtLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                                CircleShape
+                                            )
+                                    )
+                                    Text(
+                                        text = if (isAtLive) "En vivo" else "Ir al vivo",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (!sessionState.canSeek && !sessionState.isBuffering) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (sessionState.isScreenMirroring) {
+                            Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Transmitiendo pantalla",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    CastManager.goLive()
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.primary
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+                                    Text(
+                                        text = "Ir al vivo",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    AppSettings.setLowLatencyLive(!lowLatencyLive)
+                                    CastManager.goLive()
+                                },
+                                shape = CircleShape,
+                                color = if (lowLatencyLive) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = if (lowLatencyLive) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Baja latencia",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Fila principal de transporte: Anterior / -10s / Play-Pausa / +10s / Siguiente
-                val canSkip = sessionState.canSeek && !sessionState.isBuffering
+                val canRewind = canJump && !sessionState.isBuffering && (!hasLiveDvr || sessionState.liveBehindMs < sessionState.liveDvrMs)
+                val canForward = canJump && !sessionState.isBuffering && (!hasLiveDvr || sessionState.liveBehindMs > 0L)
                 if (!sessionState.isScreenMirroring) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -462,16 +722,16 @@ fun RemoteControlSheet(
                             }
                         }
 
-                        if (sessionState.canSeek) {
+                        if (canJump) {
                             Surface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     CastManager.skip(-CastManager.SKIP_MS)
                                 },
-                                enabled = canSkip,
+                                enabled = canRewind,
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (canSkip) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentColor = if (canRewind) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -512,16 +772,16 @@ fun RemoteControlSheet(
                             }
                         }
 
-                        if (sessionState.canSeek) {
+                        if (canJump) {
                             Surface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     CastManager.skip(CastManager.SKIP_MS)
                                 },
-                                enabled = canSkip,
+                                enabled = canForward,
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = if (canSkip) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                contentColor = if (canForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -530,7 +790,7 @@ fun RemoteControlSheet(
                             }
                         }
 
-                        if (queue.isNotEmpty()) {
+                        if (queue.isNotEmpty() || sessionState.hasNextEpisode) {
                             Surface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -542,7 +802,7 @@ fun RemoteControlSheet(
                                 modifier = Modifier.size(44.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.SkipNext, contentDescription = "Pasar al siguiente stream de la cola", modifier = Modifier.size(22.dp))
+                                    Icon(Icons.Default.SkipNext, contentDescription = if (queue.isNotEmpty()) "Pasar al siguiente stream de la cola" else "Pasar al próximo episodio", modifier = Modifier.size(22.dp))
                                 }
                             }
                         }
@@ -636,9 +896,11 @@ fun RemoteControlSheet(
                 // Dock único de herramientas
                 val canShowTracks = !sessionState.isScreenMirroring && (!options.isEmpty || choice.subtitleUrl != null || sessionState.canSeek ||
                     (!sessionState.isWebReceiver && CastManager.canConvertForCurrentTv()))
+                val canShowPhoneAudio = !sessionState.isScreenMirroring
                 val effectiveDock = when {
-                    activeDock == RemoteDockPanel.JUMPS && !sessionState.canSeek -> null
+                    activeDock == RemoteDockPanel.JUMPS && !canJump -> null
                     activeDock == RemoteDockPanel.TRACKS && !canShowTracks -> null
+                    activeDock == RemoteDockPanel.PHONE_AUDIO && !canShowPhoneAudio -> null
                     activeDock == RemoteDockPanel.WEB && !sessionState.isWebReceiver -> null
                     activeDock == RemoteDockPanel.QUEUE && sessionState.isScreenMirroring -> null
                     else -> activeDock
@@ -656,7 +918,7 @@ fun RemoteControlSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (sessionState.canSeek) {
+                    if (canJump) {
                         DockButton(
                             icon = Icons.Default.Forward10,
                             label = "Saltos",
@@ -666,11 +928,25 @@ fun RemoteControlSheet(
                         )
                     }
                     if (canShowTracks) {
+                        val tracksLabel = when {
+                            options.heights.size > 1 -> "Calidad"
+                            options.audios.size > 1 -> "Audio"
+                            else -> "Pistas"
+                        }
                         DockButton(
                             icon = Icons.Default.Tune,
-                            label = "Pistas",
+                            label = tracksLabel,
                             selected = effectiveDock == RemoteDockPanel.TRACKS,
                             onClick = { activeDock = if (effectiveDock == RemoteDockPanel.TRACKS) null else RemoteDockPanel.TRACKS },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (canShowPhoneAudio) {
+                        DockButton(
+                            icon = if (phoneAudio.isBluetoothConnected) Icons.Default.BluetoothAudio else Icons.Default.Headphones,
+                            label = if (phoneAudio.isBluetoothConnected) "Bluetooth" else "Audio",
+                            selected = effectiveDock == RemoteDockPanel.PHONE_AUDIO || phoneAudio.enabled,
+                            onClick = { activeDock = if (effectiveDock == RemoteDockPanel.PHONE_AUDIO) null else RemoteDockPanel.PHONE_AUDIO },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -712,27 +988,48 @@ fun RemoteControlSheet(
                     ) {
                         Box(modifier = Modifier.padding(12.dp)) {
                             when (effectiveDock) {
-                                RemoteDockPanel.JUMPS -> Row(
+                                RemoteDockPanel.JUMPS -> Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    listOf(
-                                        "-1m" to -60_000L,
-                                        "-30s" to -30_000L,
-                                        "+30s" to 30_000L,
-                                        "+1m" to 60_000L
-                                    ).forEach { (label, deltaMs) ->
-                                        OutlinedButton(
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                    ) {
+                                        listOf(
+                                            "-1m" to -60_000L,
+                                            "-30s" to -30_000L,
+                                            "+30s" to 30_000L,
+                                            "+1m" to 60_000L
+                                        ).forEach { (label, deltaMs) ->
+                                            val jumpEnabled = if (deltaMs < 0) canRewind else canForward
+                                            OutlinedButton(
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    CastManager.skip(deltaMs)
+                                                },
+                                                enabled = jumpEnabled,
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                            ) {
+                                                Text(label, style = MaterialTheme.typography.labelMedium.tabular())
+                                            }
+                                        }
+                                    }
+                                    if (hasLiveDvr && sessionState.liveBehindMs > 0L) {
+                                        Button(
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                CastManager.skip(deltaMs)
+                                                CastManager.goLive()
                                             },
-                                            enabled = canSkip,
+                                            enabled = !sessionState.isBuffering,
                                             shape = CircleShape,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                             modifier = Modifier.defaultMinSize(minHeight = 36.dp)
                                         ) {
-                                            Text(label, style = MaterialTheme.typography.labelMedium.tabular())
+                                            Text("Volver al vivo", style = MaterialTheme.typography.labelLarge)
                                         }
                                     }
                                 }
@@ -751,6 +1048,27 @@ fun RemoteControlSheet(
                                         canConvert = !sessionState.isWebReceiver && CastManager.canConvertForCurrentTv()
                                     )
                                 }
+                                RemoteDockPanel.PHONE_AUDIO -> PhoneAudioPanel(
+                                    state = phoneAudio,
+                                    canSeek = sessionState.canSeek,
+                                    volumeKeysControlTv = volumeKeysControlTv,
+                                    onVolumeKeysToggle = { value ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        AppSettings.setVolumeKeysControlTv(value)
+                                    },
+                                    onToggle = { enabled ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CastManager.setPhoneAudioEnabled(enabled)
+                                    },
+                                    onAdjustOffset = { deltaMs ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CastManager.adjustPhoneAudioOffset(deltaMs)
+                                    },
+                                    onResetOffset = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        CastManager.resetPhoneAudioOffset()
+                                    }
+                                )
                                 RemoteDockPanel.TIMER -> {
                                     val timerColors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -892,6 +1210,9 @@ fun RemoteControlSheet(
             }
         }
     }
+    googleTv?.let { tv ->
+        if (showTvRemote) AndroidTvRemoteSheet(device = tv, onDismiss = { showTvRemote = false })
+    }
 }
 
 @Composable
@@ -1025,6 +1346,145 @@ private fun WebChipRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             content()
+        }
+    }
+}
+
+@Composable
+private fun PhoneAudioPanel(
+    state: PhoneAudioState,
+    canSeek: Boolean,
+    volumeKeysControlTv: Boolean,
+    onVolumeKeysToggle: (Boolean) -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit
+) {
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primary,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+    )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Audio en celular / Bluetooth",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                val subtitle = when {
+                    state.enabled && state.isBuffering -> "Conectando audio por ${state.outputLabel}…"
+                    state.enabled -> "Sonando por ${state.outputLabel} · TV silenciado"
+                    state.isBluetoothConnected -> "Dispositivo Bluetooth listo · silencia el TV al activar"
+                    else -> "Silencia el TV y saca el sonido por el celular o tu Bluetooth"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (state.enabled && state.isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Switch(
+                checked = state.enabled,
+                onCheckedChange = onToggle
+            )
+        }
+
+        state.error?.let { err ->
+            Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        if (!state.enabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Botones de volumen para el TV",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (volumeKeysControlTv) "Los botones del celular suben y bajan el TV" else "Los botones del celular manejan solo el celular",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = volumeKeysControlTv, onCheckedChange = onVolumeKeysToggle)
+            }
+        }
+
+        if (state.enabled) {
+            Text(
+                text = "El volumen del Bluetooth se controla con las teclas físicas del celular.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (canSeek) {
+                WebChipRow("Sincronización con la imagen") {
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAdjustOffset(-500L) },
+                        enabled = state.offsetMs > PhoneAudioDrift.MIN_OFFSET_MS,
+                        label = { Text("-0.5s", style = MaterialTheme.typography.labelMedium.tabular()) },
+                        shape = CircleShape,
+                        colors = chipColors
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAdjustOffset(-100L) },
+                        enabled = state.offsetMs > PhoneAudioDrift.MIN_OFFSET_MS,
+                        label = { Text("-0.1s", style = MaterialTheme.typography.labelMedium.tabular()) },
+                        shape = CircleShape,
+                        colors = chipColors
+                    )
+                    FilterChip(
+                        selected = state.offsetMs != 0L,
+                        onClick = { if (state.offsetMs != 0L) onResetOffset() },
+                        label = { Text(PhoneAudioDrift.formatOffset(state.offsetMs), style = MaterialTheme.typography.labelMedium.tabular()) },
+                        shape = CircleShape,
+                        colors = chipColors
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAdjustOffset(100L) },
+                        enabled = state.offsetMs < PhoneAudioDrift.MAX_OFFSET_MS,
+                        label = { Text("+0.1s", style = MaterialTheme.typography.labelMedium.tabular()) },
+                        shape = CircleShape,
+                        colors = chipColors
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { onAdjustOffset(500L) },
+                        enabled = state.offsetMs < PhoneAudioDrift.MAX_OFFSET_MS,
+                        label = { Text("+0.5s", style = MaterialTheme.typography.labelMedium.tabular()) },
+                        shape = CircleShape,
+                        colors = chipColors
+                    )
+                }
+            }
         }
     }
 }

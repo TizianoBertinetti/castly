@@ -46,6 +46,18 @@ object PageVideoResolver {
         else -> null
     }
 
+    /**
+     * Qué video es, sin importar cómo esté escrita la dirección (la misma página puede traer otros
+     * parámetros o el dominio móvil). null si no es de un sitio conocido.
+     */
+    fun videoKey(pageUrl: String?): String? = when (siteOf(pageUrl)) {
+        null -> null
+        Site.YOUTUBE -> "youtube:${youtubeId(pageUrl!!)}"
+        Site.VK -> "vk:${vkVideo(pageUrl!!)}"
+        Site.DAILYMOTION -> "dailymotion:${dailymotionId(pageUrl!!)}"
+        Site.VIMEO -> "vimeo:${vimeoId(pageUrl!!)}"
+    }
+
     fun youtubeId(pageUrl: String): String? {
         val (host, path, query) = split(pageUrl) ?: return null
         if (host !in YOUTUBE_HOSTS) return null

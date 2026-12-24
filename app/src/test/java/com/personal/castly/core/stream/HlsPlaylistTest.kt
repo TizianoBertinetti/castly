@@ -289,4 +289,84 @@ class HlsPlaylistTest {
         assertTrue(com.personal.castly.core.stream.remux.PackedAudio.looksLikePackedAudio(aacAdts))
         assertFalse(com.personal.castly.core.stream.remux.PackedAudio.looksLikePackedAudio(ByteArray(400).apply { this[0] = 0x47 }))
     }
+
+    @Test
+    fun `liveDvrDurationSec y liveSequenceBehind permiten retroceder y volver al vivo en HLS con ventana DVR`() {
+        // 15 segmentos de 5s = 75s en vivo (sin ENDLIST), secuencia 100..114
+        val segments = (0 until 15).map { idx ->
+            HlsSegment(
+                url = "https://cdn.example/seg$idx.ts",
+                durationSec = 5.0,
+                sequence = 100L + idx,
+                key = null,
+                byteRange = null,
+                discontinuity = false
+            )
+        }
+        val liveWithDvr = HlsMediaPlaylist(
+            targetDurationSec = 5.0,
+            mediaSequence = 100L,
+            segments = segments,
+            endList = false,
+            initSegmentUrl = null
+        )
+        // Borde en vivo es el último menos LIVE_START_OFFSET (3 -> índice 11, seq 111)
+        val dvrSec = HlsStreamer.liveDvrDurationSec(liveWithDvr)
+        assertTrue("Debe detectar ventana DVR >= 20s (dio $dvrSec)", dvrSec >= 20.0)
+
+        val (liveEdgeSeq, liveBehind) = HlsStreamer.liveSequenceBehind(liveWithDvr, 0.0)
+        assertEquals(0.0, liveBehind, 0.01)
+
+        // Retroceder 15s (3 segmentos de 5s hacia atrás desde el borde en vivo)
+        val (rewoundSeq, rewoundBehind) = HlsStreamer.liveSequenceBehind(liveWithDvr, 15.0)
+        assertEquals(liveEdgeSeq - 3L, rewoundSeq)
+        assertEquals(15.0, rewoundBehind, 0.01)
+
+        // Retroceder más allá de la ventana DVR queda topeado al segmento más viejo (seq 100)
+        val (clampedSeq, _) = HlsStreamer.liveSequenceBehind(liveWithDvr, 999.0)
+        assertEquals(100L, clampedSeq)
+
+        // Un vivo corto sin ventana DVR (< 20s) no habilita controles DVR
+        val tinyLive = liveWithDvr.copy(segments = segments.take(4))
+        assertEquals(0.0, HlsStreamer.liveDvrDurationSec(tinyLive), 0.01)
+
+        // Un VOD (endList = true) devuelve 0 en liveDvrDurationSec
+        assertEquals(0.0, HlsStreamer.liveDvrDurationSec(liveWithDvr.copy(endList = true)), 0.01)
+    }
+
+    @Test
+    fun `baja latencia arranca en el ultimo segmento para chunks de 6s y en el penultimo para chunks de 2s`() {
+        val segs6s = (0 until 10).map { i ->
+            HlsSegment("https://cdn/s$i.m4s", 6.0, 528L + i, key = null, byteRange = null, discontinuity = false)
+        }
+        val live6s = HlsMediaPlaylist(6.0, 528L, segs6s, endList = false, initSegmentUrl = null)
+        // Normal: 3 segmentos atrás (índice 6 -> seq 534, 24s detrás del final)
+        assertEquals(6, HlsStreamer.liveEdgeIndex(live6s, lowLatency = false))
+        assertEquals(534L, HlsStreamer.liveSequenceBehind(live6s, 0.0, lowLatency = false).first)
+        // Baja latencia (>= 3s): último segmento (índice 9 -> seq 537, 18s más cerca del vivo)
+        assertEquals(9, HlsStreamer.liveEdgeIndex(live6s, lowLatency = true))
+        assertEquals(537L, HlsStreamer.liveSequenceBehind(live6s, 0.0, lowLatency = true).first)
+
+        val segs2s = (0 until 10).map { i ->
+            HlsSegment("https://cdn/c$i.ts", 2.0, 200L + i, key = null, byteRange = null, discontinuity = false)
+        }
+        val live2s = HlsMediaPlaylist(2.0, 200L, segs2s, endList = false, initSegmentUrl = null)
+        // Baja latencia (< 3s): penúltimo segmento (índice 8 -> seq 208, 1 segmento de colchón)
+        assertEquals(8, HlsStreamer.liveEdgeIndex(live2s, lowLatency = true))
+        assertEquals(208L, HlsStreamer.liveSequenceBehind(live2s, 0.0, lowLatency = true).first)
+    }
+
+    /** El audio original es "en" en los archivos separados y "en-US" en el HLS. */
+    @Test
+    fun audioKeyWithoutRegionMatchesRegionalRendition() {
+        val text = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="es",NAME="Español - dubbed",DEFAULT=NO,URI="es.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="en-US",NAME="English - original",DEFAULT=NO,URI="en.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="a"
+            v.m3u8
+        """.trimIndent()
+        assertEquals("https://x/en.m3u8", HlsPlaylist.parseMaster(text, "https://x/m.m3u8", "en").single().audioUrl)
+        assertEquals("https://x/es.m3u8", HlsPlaylist.parseMaster(text, "https://x/m.m3u8").single().audioUrl)
+    }
 }

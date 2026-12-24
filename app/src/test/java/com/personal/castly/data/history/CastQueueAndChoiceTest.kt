@@ -216,4 +216,66 @@ class CastQueueAndChoiceTest {
         assertTrue(CastQueue.moveToTop(2))
         assertEquals(listOf("C", "A", "B"), CastQueue.items.value.map { it.title })
     }
+
+    @Test
+    fun `addAll agrega multiples videos locales en orden omitiendo duplicados y respetando tope`() {
+        val dir = tmp.newFolder("queue_batch")
+        val target = File(dir, "cola_batch.txt")
+        CastQueue.initForTest(target)
+
+        val v1 = VideoUrl("content://media/external/video/1", StreamType.MP4, title = "Clip 1")
+        val v2 = VideoUrl("content://media/external/video/2", StreamType.MP4, title = "Clip 2")
+        val v3 = VideoUrl("content://media/external/video/3", StreamType.MP4, title = "Clip 3")
+
+        val res = CastQueue.addAll(listOf(v1, v2, v1, v3))
+        assertEquals(3, res.added)
+        assertEquals(1, res.duplicates)
+        assertEquals(0, res.skippedFull)
+        assertEquals(3, res.queueSize)
+        assertEquals(listOf("Clip 1", "Clip 2", "Clip 3"), CastQueue.items.value.map { it.title })
+
+        // Re-enviar todos duplicados no agrega nada
+        val dupRes = CastQueue.addAll(listOf(v1, v2))
+        assertEquals(0, dupRes.added)
+        assertEquals(2, dupRes.duplicates)
+        assertEquals(3, dupRes.queueSize)
+
+        // Llenar hasta MAX_ITEMS y verificar skippedFull
+        val rest = (4..(CastQueue.MAX_ITEMS + 2)).map { idx ->
+            VideoUrl("content://media/external/video/$idx", StreamType.MP4, title = "Clip $idx")
+        }
+        val fullRes = CastQueue.addAll(rest)
+        assertEquals(CastQueue.MAX_ITEMS - 3, fullRes.added)
+        assertEquals(2, fullRes.skippedFull)
+        assertEquals(CastQueue.MAX_ITEMS, fullRes.queueSize)
+    }
+
+    @Test
+    fun `formatMultiLocalQueueMessage describe agregados duplicados cola llena y errores`() {
+        assertEquals(
+            "3 videos agregados a la cola (3 en espera)",
+            com.personal.castly.ui.home.formatMultiLocalQueueMessage(
+                CastQueue.BatchAddResult(added = 3, duplicates = 0, skippedFull = 0, queueSize = 3)
+            )
+        )
+        assertEquals(
+            "2 videos agregados a la cola (5 en espera) · 1 archivo no se pudo abrir",
+            com.personal.castly.ui.home.formatMultiLocalQueueMessage(
+                CastQueue.BatchAddResult(added = 2, duplicates = 0, skippedFull = 0, queueSize = 5),
+                unreadableCount = 1
+            )
+        )
+        assertEquals(
+            "Esos videos ya estaban en la cola",
+            com.personal.castly.ui.home.formatMultiLocalQueueMessage(
+                CastQueue.BatchAddResult(added = 0, duplicates = 2, skippedFull = 0, queueSize = 2)
+            )
+        )
+        assertEquals(
+            "La cola está llena (máximo ${CastQueue.MAX_ITEMS} videos)",
+            com.personal.castly.ui.home.formatMultiLocalQueueMessage(
+                CastQueue.BatchAddResult(added = 0, duplicates = 0, skippedFull = 2, queueSize = CastQueue.MAX_ITEMS)
+            )
+        )
+    }
 }

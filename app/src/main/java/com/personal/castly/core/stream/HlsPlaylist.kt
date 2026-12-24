@@ -142,7 +142,10 @@ object HlsPlaylist {
         if (audioKey != null) {
             group.firstOrNull { keys[audioIdentity(it)] == audioKey }?.let { return it }
             // Se eligió en otro video ("es|castellano") y este no la tiene: al menos, el mismo idioma
-            group.filter { it.key == audioKey.substringBefore('|') }.maxByOrNull { it.preference }?.let { return it }
+            val language = audioKey.substringBefore('|')
+            group.filter { it.key == language }.maxByOrNull { it.preference }?.let { return it }
+            // "en" también es "en-us"
+            group.filter { it.key.substringBefore('-') == language }.maxByOrNull { it.preference }?.let { return it }
         }
         return group.maxByOrNull { it.preference }!!
     }

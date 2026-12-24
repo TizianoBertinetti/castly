@@ -78,7 +78,9 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         /** Recarga personalizada para vivos no HLS (p.ej. MPEG-DASH `dynamic`). */
         val reloadPlaylist: (() -> HlsMediaPlaylist?)? = null,
         /** Qué convierte el celular mientras lo manda. */
-        val conversion: Conversion = Conversion.NONE
+        val conversion: Conversion = Conversion.NONE,
+        /** Modo baja latencia para vivos: arranca en el borde más nuevo, recarga más rápido y salta atrasos. */
+        val lowLatency: Boolean = false
     ) {
         /** Lo que recibe el TV es MPEG-TS (si no, MP4 fragmentado). */
         val outputsTs: Boolean get() = remux || !playlist.isFragmentedMp4
@@ -212,17 +214,21 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         cache: SegmentCache,
         startSec: Double = 0.0,
         stats: StreamStats? = null,
-        cancelled: AtomicBoolean = AtomicBoolean(false)
+        cancelled: AtomicBoolean = AtomicBoolean(false),
+        liveBehindSec: Double = 0.0
     ): () -> Unit {
         val playlist = prepared.playlist
-        val first = startSequence(playlist, startSec, null)
-        val segments = playlist.segments.filter { it.sequence >= first }.take(PARALLEL_DOWNLOADS)
+        val lowLatency = prepared.lowLatency && playlist.isLive && liveBehindSec <= 0.0
+        val first = startSequence(playlist, startSec, null, liveBehindSec, prepared.lowLatency)
+        val videoWarmupCount = if (lowLatency) 1 else PARALLEL_DOWNLOADS
+        val segments = playlist.segments.filter { it.sequence >= first }.take(videoWarmupCount)
         if (segments.isEmpty()) return { cancelled.set(true) }
         val audio = prepared.audio
         val audioSegments = audio?.let { a ->
             val before = timeBefore(playlist, first)
-            val start = AudioFeed.startSequence(a.playlist, before, playlist.totalDurationSec - before)
-            a.playlist.segments.filter { it.sequence >= start }.take(AUDIO_PARALLEL)
+            val start = AudioFeed.startSequence(a.playlist, before, playlist.totalDurationSec - before, lowLatency)
+            val audioWarmupCount = if (lowLatency) 1 else AUDIO_PARALLEL
+            a.playlist.segments.filter { it.sequence >= start }.take(audioWarmupCount)
         }.orEmpty()
         val jobs = segments.map { it to playlist } + audioSegments.map { it to audio!!.playlist }
         val pool = Executors.newFixedThreadPool(jobs.size) { task -> Thread(task, "hls-warmup").apply { isDaemon = true } }
@@ -256,7 +262,11 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
      * Los vivos se recargan desde [Prepared.mediaPlaylistUrl], la URL original: si redirige a una
      * con token, la redirección de cada recarga trae el token nuevo.
      */
-    fun prepare(sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice()): Prepared {
+    fun prepare(
+        sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice(), lowLatency: Boolean = false
+    ): Prepared = prepareMedia(sourceUrl, headers, choice).copy(lowLatency = lowLatency)
+
+    private fun prepareMedia(sourceUrl: String, headers: Map<String, String>, choice: StreamChoice): Prepared {
         val first = upstream.fetchText(sourceUrl, headers)
         if (DashManifest.looksLikeDash(first.body)) {
             return prepareDashFromText(sourceUrl, first.body, first.finalUrl, headers, choice)
@@ -352,12 +362,14 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
     }
 
     /** Prepara un manifiesto MPEG-DASH (.mpd) sin DRM, con soporte multi-audio, multi-calidad y subtítulos. */
-    fun prepareDash(sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice()): Prepared {
+    fun prepareDash(
+        sourceUrl: String, headers: Map<String, String>, choice: StreamChoice = StreamChoice(), lowLatency: Boolean = false
+    ): Prepared {
         val first = upstream.fetchText(sourceUrl, headers)
         if (!DashManifest.looksLikeDash(first.body)) {
             throw IOException("La URL no devolvió un manifiesto DASH (.mpd)")
         }
-        return prepareDashFromText(sourceUrl, first.body, first.finalUrl, headers, choice)
+        return prepareDashFromText(sourceUrl, first.body, first.finalUrl, headers, choice).copy(lowLatency = lowLatency)
     }
 
     private fun prepareDashFromText(
@@ -509,6 +521,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         fromByte: Long = 0L,
         cache: SegmentCache? = null,
         connection: StreamStats.Connection? = null,
+        liveBehindSec: Double = 0.0,
         subtitles: () -> Subtitles.Track? = { null }
     ) {
         val playlist = prepared.playlist
@@ -524,7 +537,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
 
         val produce: (BlockingQueue<Chunk>) -> Unit = { queue ->
             withConversionSlot(prepared.conversion.isActive, cancelled) {
-                produce(prepared, headers, queue, cancelled, startSec, resumeAt?.first, cache, connection?.stats, subtitles)
+                produce(prepared, headers, queue, cancelled, startSec, resumeAt?.first, cache, connection?.stats, liveBehindSec, subtitles)
             }
         }
         pump(
@@ -670,11 +683,13 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         startSequence: Long?,
         cache: SegmentCache?,
         stats: StreamStats?,
+        liveBehindSec: Double,
         subtitles: () -> Subtitles.Track?
     ) {
         var playlist = prepared.playlist
+        val lowLatency = prepared.lowLatency && playlist.isLive && liveBehindSec <= 0.0
         val keyCache = ConcurrentHashMap<String, ByteArray>()
-        var nextSeq = startSequence(playlist, startSec, startSequence)
+        var nextSeq = startSequence(playlist, startSec, startSequence, liveBehindSec, prepared.lowLatency)
         var idleReloads = 0
         var droppedInARow = 0
         var forceDiscontinuity = false
@@ -687,7 +702,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
                 upstream.fetchBytes(map.url, headers, map.byteRange, SEGMENT_TIMEOUT_MAX_MS)
             }
             remuxer = if (prepared.remux) {
-                Remuxer(prepared, prepared.audio?.let { audioFeed(it, playlist, nextSeq, headers, cancelled, cache, stats, loadInit, prepared.conversion) }, loadInit, converterFor(prepared.conversion, subtitles, stats), CueFinder(subtitles)::at)
+                Remuxer(prepared, prepared.audio?.let { audioFeed(it, prepared, playlist, nextSeq, headers, cancelled, cache, stats, loadInit, prepared.conversion) }, loadInit, converterFor(prepared.conversion, subtitles, stats), CueFinder(subtitles)::at)
             } else {
                 null
             }
@@ -790,12 +805,22 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
                 }
 
                 idleReloads = if (pending.isEmpty()) idleReloads + 1 else 0
-                if (idleReloads > MAX_IDLE_RELOADS) {
+                val reloadPollMs = if (lowLatency) {
+                    LOW_LATENCY_RELOAD_POLL_MS
+                } else {
+                    (playlist.targetDurationSec * 500).toLong().coerceAtLeast(1000)
+                }
+                val maxIdle = if (lowLatency) {
+                    (LOW_LATENCY_MAX_IDLE_MS / reloadPollMs).toInt().coerceAtLeast(MAX_IDLE_RELOADS)
+                } else {
+                    MAX_IDLE_RELOADS
+                }
+                if (idleReloads > maxIdle) {
                     Log.w(TAG, "Live sin segmentos nuevos, fin del stream")
                     stats?.sourceEnded("El vivo dejó de agregar segmentos")
                     return
                 }
-                Thread.sleep((playlist.targetDurationSec * 500).toLong().coerceAtLeast(1000))
+                Thread.sleep(reloadPollMs)
                 playlist = reloadLive(prepared, headers, cancelled, stats) ?: return
 
                 // Algunos orígenes reinician la numeración (cambio de servidor, reinicio del encoder):
@@ -803,9 +828,19 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
                 val newest = playlist.segments.lastOrNull()?.sequence
                 if (newest != null && newest < nextSeq - 1 - playlist.segments.size) {
                     Log.w(TAG, "El vivo reinició la numeración ($newest < ${nextSeq - 1}), sigo desde el final")
-                    nextSeq = liveStart(playlist)
+                    nextSeq = liveStart(playlist, prepared.lowLatency)
                     forceDiscontinuity = true
                     cache?.clear()
+                } else if (lowLatency) {
+                    // En baja latencia, si un microcorte dejó el envío atrasado respecto al borde, salta directo al borde
+                    val targetEdge = liveStart(playlist, lowLatency = true)
+                    val maxLagSegs = if (playlist.targetDurationSec >= 4.0) 2L else 3L
+                    if (targetEdge - nextSeq >= maxLagSegs) {
+                        Log.i(TAG, "Baja latencia: saltando ${targetEdge - nextSeq} segmentos atrasados al borde ($targetEdge)")
+                        nextSeq = targetEdge
+                        forceDiscontinuity = true
+                        cache?.clear()
+                    }
                 }
             }
         } finally {
@@ -835,6 +870,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
     /** El audio aparte, arrancando en el segmento que acompaña al video desde [videoSequence]. */
     private fun audioFeed(
         audio: AudioTrack,
+        prepared: Prepared,
         playlist: HlsMediaPlaylist,
         videoSequence: Long,
         headers: Map<String, String>,
@@ -845,7 +881,8 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         conversion: Conversion
     ): AudioFeed {
         val before = timeBefore(playlist, videoSequence)
-        val start = AudioFeed.startSequence(audio.playlist, before, playlist.totalDurationSec - before)
+        val lowLatency = prepared.lowLatency && playlist.isLive
+        val start = AudioFeed.startSequence(audio.playlist, before, playlist.totalDurationSec - before, lowLatency)
         val mixedContainers = playlist.isFragmentedMp4 != audio.playlist.isFragmentedMp4
         Log.i(TAG, "Audio aparte desde su segmento $start (video desde el $videoSequence)")
         val keyCache = ConcurrentHashMap<String, ByteArray>()
@@ -874,6 +911,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
             loadInit = loadInit,
             mixedContainers = mixedContainers,
             videoStartSec = before,
+            lowLatency = lowLatency,
             convertible = conversion.mode != ConvertMode.NONE
         )
     }
@@ -883,14 +921,43 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         playlist.segments.takeWhile { it.sequence < sequence }.sumOf { it.durationSec }
 
     /**
-     * En vivo arrancamos cerca del final, como un player normal. En VOD, desde el segmento
-     * que contiene startSec (asi se implementa el seek: un stream nuevo desde ese punto)
-     * o desde el que pidió el TV al reconectarse.
+     * En vivo arrancamos cerca del final (o [liveBehindSec] segundos atrás si el usuario retrocedió
+     * en la ventana DVR). En VOD, desde el segmento que contiene startSec o el de reconexión.
      */
-    private fun startSequence(playlist: HlsMediaPlaylist, startSec: Double, resumeSequence: Long?): Long = when {
-        playlist.isLive -> liveStart(playlist)
+    private fun startSequence(
+        playlist: HlsMediaPlaylist,
+        startSec: Double,
+        resumeSequence: Long?,
+        liveBehindSec: Double = 0.0,
+        lowLatency: Boolean = false
+    ): Long = when {
+        playlist.isLive -> if (liveBehindSec > 0.0) liveSequenceBehind(playlist, liveBehindSec, lowLatency).first else liveStart(playlist, lowLatency)
         resumeSequence != null -> resumeSequence
         else -> segmentAt(playlist, startSec)?.sequence ?: playlist.mediaSequence
+    }
+
+    /** Recarga una sola vez el playlist de un vivo (p. ej. al retroceder o volver al borde en vivo). */
+    fun refreshLivePlaylist(prepared: Prepared, headers: Map<String, String>): HlsMediaPlaylist? {
+        if (!prepared.playlist.isLive) return null
+        return runCatching {
+            prepared.reloadPlaylist?.invoke() ?: run {
+                val text = upstream.fetchText(prepared.mediaPlaylistUrl, headers)
+                if (text.body.trimStart().startsWith("#EXTM3U")) HlsPlaylist.parseMedia(text.body, text.finalUrl) else null
+            }
+        }.getOrNull()
+    }
+
+    /** Recarga una sola vez el playlist del audio aparte de un vivo (para que goLive arranque al día). */
+    fun refreshLiveAudioPlaylist(prepared: Prepared, headers: Map<String, String>): AudioTrack? {
+        val audio = prepared.audio ?: return null
+        if (!audio.playlist.isLive) return audio
+        val fresh = runCatching {
+            audio.reloadPlaylist?.invoke() ?: run {
+                val text = upstream.fetchText(audio.playlistUrl, headers)
+                if (text.body.trimStart().startsWith("#EXTM3U")) HlsPlaylist.parseMedia(text.body, text.finalUrl) else null
+            }
+        }.getOrNull() ?: return audio
+        return AudioTrack(audio.playlistUrl, fresh, audio.init, audio.reloadPlaylist)
     }
 
     internal fun cacheKey(segment: HlsSegment): String = buildString {
@@ -901,8 +968,8 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         segment.key?.uri?.let { append("|k:").append(it) }
     }
 
-    private fun liveStart(playlist: HlsMediaPlaylist): Long =
-        playlist.segments.dropLast(LIVE_START_OFFSET).lastOrNull()?.sequence
+    private fun liveStart(playlist: HlsMediaPlaylist, lowLatency: Boolean = false): Long =
+        playlist.segments.getOrNull(liveEdgeIndex(playlist, lowLatency))?.sequence
             ?: playlist.segments.firstOrNull()?.sequence
             ?: playlist.mediaSequence
 
@@ -1010,6 +1077,8 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         private const val SEGMENT_TIMEOUT_MIN_MS = 10_000L
         private const val SEGMENT_TIMEOUT_MAX_MS = 30_000L
         private const val LIVE_START_OFFSET = 3
+        private const val LOW_LATENCY_RELOAD_POLL_MS = 500L
+        private const val LOW_LATENCY_MAX_IDLE_MS = 35_000L
         private const val MAX_IDLE_RELOADS = 10
         /** 6 intentos cada 2 s: unos 12 s, menos de lo que un TV tiene en buffer. */
         private const val RELOAD_ATTEMPTS = 6
@@ -1044,6 +1113,56 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
                 elapsed += segment.durationSec
             }
             return playlist.segments.lastOrNull()?.let { SegmentStart(it.sequence, elapsed - it.durationSec) }
+        }
+
+        /** Mínimo de ventana retrocedible (en segundos) para ofrecer controles DVR en un vivo */
+        const val MIN_LIVE_DVR_SEC = 20.0
+
+        /**
+         * Índice del segmento considerado "borde en vivo":
+         * - Normal: 3 segmentos atrás ([LIVE_START_OFFSET]) para máxima estabilidad.
+         * - Baja latencia: último segmento si dura >= 3 s (ej. 4 s / 6 s / 10 s), o penúltimo si son chunks chicos (< 3 s).
+         */
+        fun liveEdgeIndex(playlist: HlsMediaPlaylist, lowLatency: Boolean = false): Int {
+            val segments = playlist.segments
+            if (segments.isEmpty()) return 0
+            if (!lowLatency) return (segments.size - 1 - LIVE_START_OFFSET).coerceAtLeast(0)
+            val lastDur = segments.last().durationSec.takeIf { it > 0.0 } ?: playlist.targetDurationSec
+            val back = if (lastDur >= 3.0) 0 else 1
+            return (segments.size - 1 - back).coerceAtLeast(0)
+        }
+
+        /**
+         * Cuántos segundos hacia atrás desde el borde en vivo ofrece el playlist (ventana DVR).
+         * Devuelve 0 si no es un vivo o si la ventana es demasiado corta (< [MIN_LIVE_DVR_SEC]).
+         */
+        fun liveDvrDurationSec(playlist: HlsMediaPlaylist, lowLatency: Boolean = false): Double {
+            if (!playlist.isLive || playlist.segments.size <= 1) return 0.0
+            val liveEdgeIdx = liveEdgeIndex(playlist, lowLatency)
+            if (liveEdgeIdx <= 0) return 0.0
+            var dvr = 0.0
+            for (i in 0 until liveEdgeIdx) {
+                dvr += playlist.segments[i].durationSec
+            }
+            return if (dvr >= MIN_LIVE_DVR_SEC) dvr else 0.0
+        }
+
+        /**
+         * Elige el segmento a [behindSec] segundos detrás del borde en vivo y devuelve
+         * `(sequence, actualBehindSec)`. Con `behindSec <= 0` devuelve el borde en vivo.
+         */
+        fun liveSequenceBehind(playlist: HlsMediaPlaylist, behindSec: Double, lowLatency: Boolean = false): Pair<Long, Double> {
+            val segments = playlist.segments
+            if (segments.isEmpty()) return playlist.mediaSequence to 0.0
+            val liveEdgeIdx = liveEdgeIndex(playlist, lowLatency)
+            if (behindSec <= 0.0) return segments[liveEdgeIdx].sequence to 0.0
+            var accumulated = 0.0
+            var idx = liveEdgeIdx
+            while (idx > 0 && accumulated < behindSec) {
+                idx--
+                accumulated += segments[idx].durationSec
+            }
+            return segments[idx].sequence to accumulated
         }
 
         fun decryptAes128(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {

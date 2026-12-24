@@ -97,6 +97,7 @@ class CastStreamPreparerTest {
         var subtitleResult: (String) -> List<Subtitles.Cue>? = { null }
         var prepareSplitResult: (() -> MediaStreamServer.Session)? = null
         var prepareHlsCalls = 0
+        var lastHlsChoice: StreamChoice? = null
         var prepareDashCalls = 0
         var prepareProgressiveCalls = 0
         var prepareLocalFileCalls = 0
@@ -123,12 +124,23 @@ class CastStreamPreparerTest {
         override fun prepareWebSocket(url: String, headers: Map<String, String>, stats: StreamStats) =
             error("no usado")
 
-        override fun prepareHls(url: String, headers: Map<String, String>, stats: StreamStats, choice: StreamChoice): MediaStreamServer.Session {
+        override fun prepareHls(
+            url: String,
+            headers: Map<String, String>,
+            stats: StreamStats,
+            choice: StreamChoice
+        ): MediaStreamServer.Session {
             prepareHlsCalls++
+            lastHlsChoice = choice
             return hlsSession()
         }
 
-        override fun prepareDash(url: String, headers: Map<String, String>, stats: StreamStats, choice: StreamChoice): MediaStreamServer.Session {
+        override fun prepareDash(
+            url: String,
+            headers: Map<String, String>,
+            stats: StreamStats,
+            choice: StreamChoice
+        ): MediaStreamServer.Session {
             prepareDashCalls++
             return hlsSession()
         }
@@ -141,8 +153,17 @@ class CastStreamPreparerTest {
             return subtitleResult(url)
         }
 
-        override fun resolveSite(pageUrl: String): PageVideoResolver.Site? = null
-        override suspend fun resolvePage(pageUrl: String) = PageVideoResolver.Resolution.Failed("no")
+        override fun resolveSite(pageUrl: String): PageVideoResolver.Site? = resolveSiteResult(pageUrl)
+        override suspend fun resolvePage(pageUrl: String): PageVideoResolver.Resolution {
+            resolvePageCalls++
+            return resolvePageResult(pageUrl)
+        }
+
+        var resolvePageCalls = 0
+        var resolveSiteResult: (String) -> PageVideoResolver.Site? = { null }
+        var resolvePageResult: suspend (String) -> PageVideoResolver.Resolution = {
+            PageVideoResolver.Resolution.Failed("no")
+        }
     }
 
     @Test
@@ -327,10 +348,10 @@ class CastStreamPreparerTest {
         val chosen = load(StreamChoice(), audioSpanish = false)
         assertEquals("https://cdn/8841.vtt", chosen?.source)
         assertEquals("es", chosen?.language)
-        // Ya se sabe el idioma: la segunda vez se baja solo el elegido
+        // Ya se sabe el idioma y el texto quedó guardado: la segunda vez no se baja nada
         backend.subtitleCalls.clear()
-        load(StreamChoice(), audioSpanish = false)
-        assertEquals(listOf("https://cdn/8841.vtt"), backend.subtitleCalls)
+        assertEquals("https://cdn/8841.vtt", load(StreamChoice(), audioSpanish = false)?.source)
+        assertTrue(backend.subtitleCalls.isEmpty())
         // Con el audio en español no hace falta ni mirarlos
         backend.subtitleCalls.clear()
         assertNull(load(StreamChoice(), audioSpanish = true))
@@ -414,7 +435,7 @@ class CastStreamPreparerTest {
             type = StreamType.HLS,
             split = SplitStreams(
                 video = SplitStreams.Part("https://cdn.example.com/1080.mp4", 0L..100L, 101L..200L, height = 1080),
-                audio = SplitStreams.Part("https://cdn.example.com/audio.mp4", 0L..50L, 51L..100L)
+                audio = SplitStreams.Part("https://cdn.example.com/audio.mp4", 0L..50L, 51L..100L, key = "en")
             )
         )
         val report = CastReportStore(
@@ -431,6 +452,7 @@ class CastStreamPreparerTest {
         )
 
         assertEquals(1, backend.prepareHlsCalls)
+        assertEquals("el respaldo sigue en el idioma original", "en", backend.lastHlsChoice?.audioKey)
         assertEquals(0, backend.prepareProgressiveCalls)
         assertEquals(MediaStreamServer.Kind.HLS_TS, session.kind)
         assertEquals(720, height)
@@ -564,5 +586,53 @@ class CastStreamPreparerTest {
         )
         assertEquals("content://subs/peli.srt", track?.source)
         assertEquals(-500L, track?.shiftMs)
+    }
+
+    @Test
+    fun `probeOptionsForSheet resuelve la pagina desde historial o cola sin split y expone calidades y audios`() = runBlocking {
+        fun part(height: Int? = null, key: String? = null, label: String? = null) =
+            SplitStreams.Part("https://cdn.example/p$height$key", 0L..1L, 2L..3L, height, key, label)
+
+        val resolvedSplit = SplitStreams(
+            video = part(height = 1080),
+            audio = part(key = "en", label = "Inglés"),
+            videoOptions = listOf(part(height = 1080), part(height = 720), part(height = 480)),
+            audioOptions = listOf(part(key = "en", label = "Inglés"), part(key = "es", label = "Español"))
+        )
+        val backend = FakeBackend().apply {
+            resolveSiteResult = { PageVideoResolver.Site.VIMEO }
+            resolvePageResult = {
+                PageVideoResolver.Resolution.Found(
+                    VideoUrl(
+                        url = "https://cdn.example/muxed.mp4",
+                        type = StreamType.MP4,
+                        title = "Video YT",
+                        pageUrl = "https://vimeo.com/76979871",
+                        split = resolvedSplit,
+                        subtitles = listOf(SubtitleTrack("https://cdn.example/es.vtt", "es", "Español"))
+                    )
+                )
+            }
+        }
+        val preparer = CastStreamPreparer(backend)
+        val fromHistory = VideoUrl(
+            url = "https://cdn.example/expired.mp4",
+            type = StreamType.MP4,
+            title = "Video YT",
+            pageUrl = "https://vimeo.com/76979871",
+            split = null
+        )
+
+        val options = preparer.probeOptionsForSheet(fromHistory, "UA")
+        assertEquals(1, backend.resolvePageCalls)
+        assertEquals(listOf(1080, 720, 480), options.heights)
+        assertEquals(listOf("en", "es"), options.audios.map { it.key })
+        assertTrue(options.hasSpanishSubtitles)
+
+        // Si ya trae split (viene del navegador), no vuelve a resolver la página
+        val withSplit = fromHistory.copy(split = resolvedSplit)
+        val directOptions = preparer.probeOptionsForSheet(withSplit, "UA")
+        assertEquals(1, backend.resolvePageCalls)
+        assertEquals(listOf(1080, 720, 480), directOptions.heights)
     }
 }

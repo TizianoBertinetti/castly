@@ -35,7 +35,7 @@ import java.util.Base64
  *                        usar launch{} si quiere actualizar StateFlow.
  * @param onPageStateChanged Callback con el estado de carga de la página.
  */
-class VideoSnifferClient(
+open class VideoSnifferClient(
     private val onVideoDetected: (VideoUrl) -> Unit,
     private val onPageStateChanged: (PageState) -> Unit,
     /** La página reprodujo esta URL en un <audio>: si se había tomado como el video, no lo era. */
@@ -248,6 +248,15 @@ class VideoSnifferClient(
             Log.d(TAG, "JS Bridge detectó HLS por contenido: $url (frame: $sourceFrame)")
             RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, detected = true, note = "HLS por contenido"))
             onVideoDetected(VideoUrl(url = url, type = StreamType.HLS, sourceFrame = sourceFrame))
+        }
+
+        /** Respuesta HLS cuyo contenido trae #EXT-X-STREAM-INF (master real con variantes y/o audio aparte). */
+        @JavascriptInterface
+        fun onHlsMasterDetected(url: String, sourceFrame: String?) {
+            if (!isPublicMediaUrl(url)) return  // S-2: ningún frame puede mandar a la TV algo de la red local
+            Log.d(TAG, "JS Bridge detectó master HLS por contenido: $url (frame: $sourceFrame)")
+            RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, RequestLog.Source.SCRIPT, detected = true, note = "Master HLS por contenido"))
+            onVideoDetected(VideoUrl(url = url, type = StreamType.HLS, sourceFrame = sourceFrame, isMasterPlaylist = true))
         }
 
         @JavascriptInterface

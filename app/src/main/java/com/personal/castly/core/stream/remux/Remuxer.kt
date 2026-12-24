@@ -191,6 +191,7 @@ internal class AudioFeed(
     private val loadInit: ((HlsInitMap) -> ByteArray)? = null,
     private val mixedContainers: Boolean = false,
     private val videoStartSec: Double = 0.0,
+    private val lowLatency: Boolean = false,
     private val convertible: Boolean = false
 ) {
     /** La pista de audio, cuando ya se leyó el primer segmento. */
@@ -290,7 +291,12 @@ internal class AudioFeed(
         if (inFlight.isEmpty()) {
             if (!playlist.isLive) return Load.END
             // Vivo: el audio todavía no publicó el segmento que hace falta
-            Thread.sleep((playlist.targetDurationSec * 500).toLong().coerceIn(500, MAX_LIVE_WAIT_STEP_MS))
+            val waitStepMs = if (lowLatency) {
+                LOW_LATENCY_AUDIO_WAIT_MS
+            } else {
+                (playlist.targetDurationSec * 500).toLong().coerceIn(500, MAX_LIVE_WAIT_STEP_MS)
+            }
+            Thread.sleep(waitStepMs)
             val updated = reload()
             if (updated == null) {
                 if (++consecutiveReloadFailures >= MAX_LIVE_RELOAD_FAILURES) {
@@ -314,7 +320,8 @@ internal class AudioFeed(
                 return if (inFlight.isEmpty()) Load.WAITING else Load.LOADED
             }
             playlist = updated
-            if (playlist.segments.none { it.sequence >= nextSeq } && ++consecutiveIdleReloads >= MAX_LIVE_IDLE_RELOADS) {
+            val maxIdle = if (lowLatency) LOW_LATENCY_MAX_AUDIO_IDLE_RELOADS else MAX_LIVE_IDLE_RELOADS
+            if (playlist.segments.none { it.sequence >= nextSeq } && ++consecutiveIdleReloads >= maxIdle) {
                 disable("el playlist del audio en vivo dejó de actualizarse")
                 return Load.END
             }
@@ -370,7 +377,8 @@ internal class AudioFeed(
         val samples = demuxed.samples.filter { it.track === chosen }
         if (samples.isEmpty()) return Load.LOADED
         val existingShift = shift
-        if (existingShift != null && abs(videoStart - (samples.first().dts + existingShift)) > MAX_TIMELINE_DIFF * 3) {
+        val timelineThreshold = maxOf(MAX_TIMELINE_DIFF, (segment.durationSec * 4 * 90_000).toLong())
+        if (existingShift != null && abs(videoStart - (samples.first().dts + existingShift)) > timelineThreshold * 3) {
             Log.w(TAG, "Salto inesperado en línea temporal del audio: se recalibra")
             shift = null
             firstTake = true
@@ -388,7 +396,7 @@ internal class AudioFeed(
             }
         } else {
             val diff = videoStart - samples.first().dts
-            val threshold = if (segment.discontinuity) minOf(MAX_TIMELINE_DIFF, (segment.durationSec * 2 * 90_000).toLong()) else MAX_TIMELINE_DIFF
+            val threshold = if (segment.discontinuity) minOf(MAX_TIMELINE_DIFF, (segment.durationSec * 2 * 90_000).toLong()) else timelineThreshold
             (if (abs(diff) > threshold) diff.also { Log.w(TAG, "El audio usa otra línea de tiempo (${diff / 90} ms): se corrige") } else 0L)
                 .also { shift = it }
         }
@@ -398,7 +406,7 @@ internal class AudioFeed(
     }
 
     private fun liveAudioStart(pl: HlsMediaPlaylist): Long =
-        pl.segments.dropLast(3).lastOrNull()?.sequence
+        pl.segments.getOrNull(HlsStreamer.liveEdgeIndex(pl, lowLatency))?.sequence
             ?: pl.segments.firstOrNull()?.sequence
             ?: pl.mediaSequence
 
@@ -419,23 +427,37 @@ internal class AudioFeed(
         private const val MAX_TIMELINE_DIFF = 10L * 90_000L
         private const val MAX_LIVE_WAITS = 2
         private const val MAX_LIVE_WAIT_STEP_MS = 1_500L
+        private const val LOW_LATENCY_AUDIO_WAIT_MS = 350L
+        private const val LOW_LATENCY_MAX_AUDIO_IDLE_RELOADS = 80
         private const val MAX_LIVE_RELOAD_FAILURES = 6
         private const val MAX_LIVE_IDLE_RELOADS = 10
         private const val MAX_CONSECUTIVE_FETCH_FAILURES = 8
 
         /**
          * Segmento de audio desde el que arrancar para acompañar al video que empieza en
-         * [videoStartSec] (VOD) o a [videoFromEndSec] del final (vivo). Se arranca un poco antes:
-         * lo que sobra se descarta al alinear.
+         * [videoStartSec] (VOD) o a [videoFromEndSec] del final (vivo). En modo normal se arranca
+         * un poco antes; en [lowLatency] se apunta directo al segmento equivalente al borde en vivo.
          */
-        fun startSequence(audio: HlsMediaPlaylist, videoStartSec: Double, videoFromEndSec: Double): Long {
+        fun startSequence(
+            audio: HlsMediaPlaylist,
+            videoStartSec: Double,
+            videoFromEndSec: Double,
+            lowLatency: Boolean = false
+        ): Long {
             val segments = audio.segments
             if (segments.isEmpty()) return audio.mediaSequence
             if (!audio.isLive) return HlsStreamer.segmentAt(audio, videoStartSec)?.sequence ?: segments.first().sequence
             var fromEnd = 0.0
             for (segment in segments.asReversed()) {
                 fromEnd += segment.durationSec
-                if (fromEnd >= videoFromEndSec + segment.durationSec) return segment.sequence
+                val target = if (lowLatency) {
+                    (videoFromEndSec - 0.15).coerceAtLeast(0.0)
+                } else {
+                    // Margen acotado (hasta medio segmento o 2 s): evita retroceder 2 segmentos enteros
+                    // cuando las duraciones de AAC varían unos milisegundos respecto al video (5.995 vs 6.016 s).
+                    videoFromEndSec + minOf(segment.durationSec * 0.5, 2.0)
+                }
+                if (fromEnd >= target) return segment.sequence
             }
             return segments.first().sequence
         }

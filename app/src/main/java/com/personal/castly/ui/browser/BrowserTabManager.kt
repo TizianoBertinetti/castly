@@ -26,6 +26,8 @@ internal class BrowserTabRecord(
     var resolving: Boolean = false,
     var resolvedPage: String? = null,
     var unsupportedWarnedPage: String? = null,
+    /** (página del capítulo, página del próximo): solo vale mientras la pestaña siga en la primera. */
+    var nextEpisode: Pair<String, String>? = null,
     val catalog: DetectedVideoCatalog = DetectedVideoCatalog(),
     val pageSubtitles: LinkedHashMap<String, SubtitleTrack> = LinkedHashMap()
 )

@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.core.content.IntentCompat
 import androidx.navigation.compose.rememberNavController
+import com.personal.castly.cast.LastTv
 import com.personal.castly.core.stream.LocalMediaReader
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.data.settings.AppTheme
@@ -67,6 +68,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        // Cerrar la app (no rotarla) olvida la TV elegida: la próxima vez se vuelve a elegir
+        if (isFinishing) LastTv.forget()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

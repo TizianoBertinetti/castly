@@ -2,6 +2,7 @@ package com.personal.castly.data.history
 
 import android.content.Context
 import android.util.Log
+import com.personal.castly.core.resolver.PageVideoResolver
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,15 +28,19 @@ data class CastHistoryEntry(
     val castAtMs: Long,
     /** Hasta dónde se vio y cuánto dura (0 = no se sabe), para seguir desde ahí. */
     val positionMs: Long = 0,
-    val durationMs: Long = 0
+    val durationMs: Long = 0,
+    /** Página del próximo capítulo, para que "Seguir viendo" también siga con la serie. */
+    val nextPage: String? = null
 ) {
-    fun toVideoUrl() = VideoUrl(url = streamUrl, type = type, headers = headers, title = title, pageUrl = pageUrl)
+    fun toVideoUrl() = VideoUrl(
+        url = streamUrl, type = type, headers = headers, title = title, pageUrl = pageUrl, nextPage = nextPage
+    )
 
     /** Dónde retomarlo, o null si casi no se vio, ya terminó o es un vivo. */
     val resumeAtMs: Long? get() = CastHistory.resumePoint(positionMs, durationMs)
 
     internal fun sameVideo(pageUrl: String?, streamUrl: String) =
-        streamUrl == this.streamUrl || (pageUrl != null && pageUrl == this.pageUrl && CastHistory.isSpecificPageUrl(pageUrl))
+        CastHistory.sameVideo(pageUrl, streamUrl, this.pageUrl, this.streamUrl)
 }
 
 /**
@@ -85,6 +90,23 @@ object CastHistory {
             !uri.rawFragment.isNullOrEmpty()
     }
 
+    /**
+     * Si dos direcciones son el mismo video. El stream suele traer un token que cambia cada vez, así que
+     * manda la página; si la página es la portada del sitio, se compara el stream sin el token.
+     */
+    internal fun sameVideo(pageA: String?, streamA: String, pageB: String?, streamB: String): Boolean {
+        if (streamA == streamB) return true
+        val keyA = PageVideoResolver.videoKey(pageA)
+        val keyB = PageVideoResolver.videoKey(pageB)
+        if (keyA != null || keyB != null) return keyA == keyB
+        if (pageA == null || pageA != pageB) return false
+        if (isSpecificPageUrl(pageA)) return true
+        val path = streamA.substringBefore('?')
+        return path == streamB.substringBefore('?') && STREAM_FILES.any { path.endsWith(it, ignoreCase = true) }
+    }
+
+    private val STREAM_FILES = listOf(".m3u8", ".mpd", ".mp4")
+
     /** "Borrar datos de navegación": el historial no guarda cookies, pero sí qué se vio. */
     @Synchronized
     fun clear() {
@@ -117,7 +139,8 @@ object CastHistory {
             deviceName = deviceName,
             castAtMs = now,
             positionMs = if (resetProgress) 0L else (previous?.positionMs ?: 0L),
-            durationMs = if (resetProgress) 0L else (previous?.durationMs ?: 0L)
+            durationMs = if (resetProgress) 0L else (previous?.durationMs ?: 0L),
+            nextPage = video.nextPage
         )
         save(listOf(entry) + _entries.value.filterNot { it === previous })
     }
@@ -187,7 +210,7 @@ object CastHistory {
         listOf(
             e.castAtMs.toString(), e.title, e.pageUrl.orEmpty(), e.streamUrl, e.type.name, e.deviceName,
             HistoryTsv.encodeHeaders(e.headers),
-            e.positionMs.toString(), e.durationMs.toString()
+            e.positionMs.toString(), e.durationMs.toString(), e.nextPage.orEmpty()
         ).joinToString("\t") { HistoryTsv.escape(it) }
     }
 
@@ -204,7 +227,8 @@ object CastHistory {
             castAtMs = f[0].toLongOrNull() ?: 0L,
             // Las líneas de antes de guardar el progreso tienen 7 campos
             positionMs = f.getOrNull(7)?.toLongOrNull() ?: 0L,
-            durationMs = f.getOrNull(8)?.toLongOrNull() ?: 0L
+            durationMs = f.getOrNull(8)?.toLongOrNull() ?: 0L,
+            nextPage = f.getOrNull(9)?.ifEmpty { null }
         )
     }
 }

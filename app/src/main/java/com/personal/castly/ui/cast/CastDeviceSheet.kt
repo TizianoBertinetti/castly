@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
@@ -87,7 +88,9 @@ import com.personal.castly.cast.CastManager
 import com.personal.castly.cast.ChromecastController
 import com.personal.castly.cast.DiscoveredDevice
 import com.personal.castly.cast.LanNetwork
+import com.personal.castly.cast.LastTv
 import com.personal.castly.cast.WebReceiverController
+import com.personal.castly.core.resolver.PageVideoResolver
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.core.stream.StreamChoice
@@ -125,11 +128,13 @@ fun CastDeviceSheet(
     var searchRound by remember { mutableIntStateOf(0) }
     var showVideoSwitcher by remember { mutableStateOf(false) }
     var showWebReceiverSheet by remember { mutableStateOf(false) }
+    var remoteForDevice by remember { mutableStateOf<DiscoveredDevice?>(null) }
     val webState by CastManager.webReceiverState.collectAsStateWithLifecycle()
     val connectedWebDevice = remember(webState.connected) { WebReceiverController.activeDevice() }
 
     // Banderas independientes: evitan sobrescribir preferencias guardadas de otro TV al abrir la hoja
     var options by remember { mutableStateOf(StreamOptions()) }
+    var probingOptions by remember { mutableStateOf(false) }
     // Con el título de la página se reconoce la serie y se recupera lo elegido en el capítulo anterior
     val titledVideo = remember(videoUrl, pageTitle) {
         videoUrl?.let { it.copy(title = pageTitle?.takeIf(String::isNotBlank) ?: it.title) }
@@ -160,9 +165,18 @@ fun CastDeviceSheet(
         return effective
     }
 
-    LaunchedEffect(videoUrl) {
+    LaunchedEffect(videoUrl?.url, videoUrl?.pageUrl, videoUrl?.split, videoUrl?.subtitles) {
         options = StreamOptions()
-        if (videoUrl != null) options = withContext(Dispatchers.IO) { CastManager.probeOptions(videoUrl) }
+        if (videoUrl != null) {
+            probingOptions = true
+            try {
+                options = withContext(Dispatchers.IO) { CastManager.probeOptionsForSheet(videoUrl) }
+            } finally {
+                probingOptions = false
+            }
+        } else {
+            probingOptions = false
+        }
     }
 
     var videoMeta by remember(videoUrl?.url) {
@@ -175,7 +189,8 @@ fun CastDeviceSheet(
         }
     }
 
-    val lastLocation = remember { AppSettings.knownTvLocations().firstOrNull() }
+    // La TV de este uso de la app (vence a los 30 min o al cerrarla) primero: es la que casi siempre se elige
+    val lastLocation = remember { LastTv.current()?.location }
     val sortedDevices = remember(devices) {
         devices.sortedByDescending { it.locationUrl == lastLocation }
     }
@@ -244,6 +259,7 @@ fun CastDeviceSheet(
             }
 
             if (videoUrl != null) {
+                val isLive = videoMeta?.isLive == true || videoUrl.type == StreamType.WEBSOCKET
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -258,7 +274,7 @@ fun CastDeviceSheet(
                         ) {
                             MiniThumb(
                                 bitmap = videoMeta?.thumbnail,
-                                isLive = videoMeta?.isLive == true || videoUrl.type == StreamType.WEBSOCKET,
+                                isLive = isLive,
                                 modifier = Modifier.size(width = 76.dp, height = 44.dp)
                             )
 
@@ -267,7 +283,9 @@ fun CastDeviceSheet(
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Text(
-                                    text = pageTitle?.trim()?.takeIf { it.isNotEmpty() }
+                                    // En un sitio con resolver el título de la pestaña puede ser todavía el del video anterior
+                                    text = videoUrl.title?.takeIf { PageVideoResolver.siteOf(videoUrl.pageUrl) != null }
+                                        ?: pageTitle?.trim()?.takeIf { it.isNotEmpty() }
                                         ?: videoUrl.title?.trim()?.takeIf { it.isNotEmpty() }
                                         ?: "Video listo para enviar",
                                     style = MaterialTheme.typography.titleSmall,
@@ -280,7 +298,7 @@ fun CastDeviceSheet(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = videoSubtitle(videoUrl, pageTitle),
+                                        text = videoSubtitle(videoUrl, isLive),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -387,17 +405,38 @@ fun CastDeviceSheet(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Opciones de reproducción",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Opciones de reproducción",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (probingOptions && options.isEmpty) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Cargando calidad y audio…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         StreamChoicePicker(
                             options = options,
                             choice = choice,
                             subtitlesDefault = subtitlesDefault,
                             onChange = { next ->
-                                if (next.maxHeight != choice.maxHeight) qualityTouched = true
+                                if (next.maxHeight != choice.maxHeight ||
+                                    (next == choice && next.maxHeight == null && lastLocation != null)
+                                ) {
+                                    qualityTouched = true
+                                }
                                 if (next.audioKey != choice.audioKey) audioTouched = true
                                 if (next.conversion != choice.conversion) conversionTouched = true
                                 if (next.subtitles != choice.subtitles ||
@@ -544,7 +583,12 @@ fun CastDeviceSheet(
                                 device = device,
                                 lastUsed = device.locationUrl == lastLocation,
                                 savedQuality = if (qualityTouched) null else saved.maxHeight,
-                                onClick = { onDeviceSelected(device.id, resolveChoiceFor(device)) }
+                                onClick = { onDeviceSelected(device.id, resolveChoiceFor(device)) },
+                                onRemote = if (device.androidTvRemote) {
+                                    { remoteForDevice = device }
+                                } else {
+                                    null
+                                }
                             )
                         }
                     }
@@ -556,6 +600,10 @@ fun CastDeviceSheet(
                 onClick = { showWebReceiverSheet = true }
             )
         }
+    }
+
+    remoteForDevice?.let { tv ->
+        AndroidTvRemoteSheet(device = tv, onDismiss = { remoteForDevice = null })
     }
 
     if (showWebReceiverSheet) {
@@ -671,7 +719,8 @@ private fun DeviceCard(
     device: DiscoveredDevice,
     lastUsed: Boolean,
     savedQuality: Int?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onRemote: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier
@@ -735,7 +784,7 @@ private fun DeviceCard(
                             color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
-                                text = "Chromecast",
+                                text = ChromecastController.kindLabel(device),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -791,6 +840,15 @@ private fun DeviceCard(
                 }
             }
 
+            if (onRemote != null) {
+                IconButton(onClick = onRemote) {
+                    Icon(
+                        imageVector = Icons.Filled.SettingsRemote,
+                        contentDescription = "Control remoto de ${device.friendlyName}",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
             Icon(
                 imageVector = Icons.Filled.ChevronRight,
                 contentDescription = null,
@@ -1024,9 +1082,7 @@ private fun OpenWebReceiverCard(
     }
 }
 
-private fun videoSubtitle(videoUrl: VideoUrl, pageTitle: String?): String {
-    val isLive = videoUrl.type == StreamType.WEBSOCKET ||
-        (videoUrl.type == StreamType.HLS && (videoUrl.url.contains("live", ignoreCase = true) || (pageTitle ?: "").contains("vivo", ignoreCase = true)))
+private fun videoSubtitle(videoUrl: VideoUrl, isLive: Boolean): String {
     val kind = if (isLive) "Video en vivo" else "Video"
     val domain = (videoUrl.pageUrl ?: videoUrl.url).let {
         runCatching { URI(it).host }.getOrNull()

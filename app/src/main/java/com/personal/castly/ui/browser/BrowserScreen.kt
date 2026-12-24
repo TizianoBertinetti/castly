@@ -1,6 +1,5 @@
 package com.personal.castly.ui.browser
 
-import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -10,9 +9,7 @@ import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.net.toUri
-import android.webkit.CookieManager
 import android.webkit.WebChromeClient
-import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -115,10 +112,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import com.personal.castly.cast.CastManager
+import com.personal.castly.core.episodes.PageLinks
 import com.personal.castly.core.sniffer.BrowserIdentity
+import com.personal.castly.core.sniffer.WebViewTimers
+import com.personal.castly.core.sniffer.applySnifferSettings
 import com.personal.castly.core.sniffer.RequestLog
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoSnifferClient
@@ -139,6 +137,7 @@ import com.personal.castly.ui.tour.tourTarget
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -170,6 +169,8 @@ private class TabWebViewHolder(
     var lastUsedAtMs: Long = System.currentTimeMillis()
 )
 
+private val NEXT_EPISODE_SCAN_DELAYS_MS = listOf(300L, 2_000L, 5_000L, 10_000L)
+
 private const val PAUSE_MEDIA_JS = """
 (function pauseAll(doc) {
   try {
@@ -200,10 +201,6 @@ private fun disposeTabHolder(holder: TabWebViewHolder) {
     }
 }
 
-// RestrictedApi: androidx.webkit marca REQUESTED_WITH_HEADER_ALLOW_LIST como interna (la API está
-// deprecada), pero sigue siendo la única forma de no mandar X-Requested-With; en WebViews que ya no
-// la tienen, isFeatureSupported da false y no se hace nada.
-@SuppressLint("SetJavaScriptEnabled", "RestrictedApi")
 @Composable
 fun BrowserScreen(
     initialUrl: String?,
@@ -293,30 +290,8 @@ fun BrowserScreen(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
 
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                loadWithOverviewMode = true
-                useWideViewPort = true
-                // S-3: compatibilidad (imágenes y video HTTP sí; scripts HTTP en páginas HTTPS no)
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                mediaPlaybackRequiresUserGesture = false
-
-                setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = false
-
-                // Chrome real del celular o escritorio según la pestaña (ver BrowserIdentity)
-                userAgentString = BrowserIdentity.userAgent(context, initialDesktop)
-            }
-            // El WebView manda "X-Requested-With: com.personal.castly" en cada pedido: delata que es
-            // una app y varios CDNs de deportes lo usan para bloquear. Se manda a ningún origen.
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
-                @Suppress("DEPRECATION")
-                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
-            }
-            // Los players viven en iframes de otro dominio (a menudo detrás de Cloudflare) y sin
-            // cookies de terceros no pasan el desafío anti-bot ni guardan la sesión.
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            // Chrome real del celular o escritorio según la pestaña (ver BrowserIdentity)
+            applySnifferSettings(BrowserIdentity.userAgent(context, initialDesktop))
 
             webChromeClient = object : WebChromeClient() {
                 override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -470,6 +445,19 @@ fun BrowserScreen(
         activeHolder.client.installServiceWorkerClient()
     }
 
+    // Próximo capítulo: los links pueden aparecer bastante después que el video
+    LaunchedEffect(activeHolder, uiState.currentUrl, uiState.isLoading, detectedVideo != null) {
+        if (detectedVideo == null) return@LaunchedEffect
+        for (waitMs in NEXT_EPISODE_SCAN_DELAYS_MS) {
+            delay(waitMs)
+            if (activeHolder.destroyedByRenderGone.get()) return@LaunchedEffect
+            val page = activeHolder.webView.url ?: continue
+            val next = PageLinks.nextEpisode(activeHolder.webView) ?: continue
+            viewModel.onNextEpisodeFound(resolvedTabId, page, next)
+            return@LaunchedEffect
+        }
+    }
+
     LaunchedEffect(castSession.isCasting) {
         if (castSession.isCasting && !PageRelay.isActive()) {
             for (holder in tabHolders.values) {
@@ -499,7 +487,10 @@ fun BrowserScreen(
                             }
                         }
                         anyAlive?.pauseTimers()
-                        if (anyAlive != null) timersPaused = true
+                        if (anyAlive != null) {
+                            timersPaused = true
+                            WebViewTimers.pausedByBrowser = true
+                        }
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
@@ -508,6 +499,7 @@ fun BrowserScreen(
                             ?: tabHolders.values.firstOrNull { !it.destroyedByRenderGone.get() }
                         target?.webView?.resumeTimers()
                         timersPaused = false
+                        WebViewTimers.pausedByBrowser = false
                     }
                     tabHolders[currentTabId]?.let { active ->
                         if (!active.destroyedByRenderGone.get() && active.paused) {
@@ -525,6 +517,7 @@ fun BrowserScreen(
             if (timersPaused) {
                 tabHolders.values.firstOrNull { !it.destroyedByRenderGone.get() }?.webView?.resumeTimers()
                 timersPaused = false
+                WebViewTimers.pausedByBrowser = false
             }
         }
     }

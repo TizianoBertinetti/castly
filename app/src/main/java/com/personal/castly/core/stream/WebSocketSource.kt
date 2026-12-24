@@ -7,10 +7,12 @@ import okio.ByteString
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.util.zip.GZIPInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Video que la página recibe por un WebSocket: los players JSMpeg reciben MPEG-TS con video MPEG-1
@@ -103,7 +105,8 @@ class ByteQueueStream(
     private val onClose: () -> Unit = {}
 ) : InputStream() {
 
-    private val queue = LinkedBlockingQueue<ByteArray>(MAX_CHUNKS)
+    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queuedBytes = AtomicLong()
     private val firstData = CountDownLatch(1)
     private val offerLock = Any()
     private val alignBuf = ByteArrayOutputStream()
@@ -115,9 +118,15 @@ class ByteQueueStream(
     @Volatile var failure: String? = null
         private set
 
-    fun offer(bytes: ByteArray) {
+    fun offer(message: ByteArray) {
         synchronized(offerLock) {
-            if (closed || failure != null || cancelled?.get() == true || bytes.isEmpty()) return
+            if (closed || failure != null || cancelled?.get() == true || message.isEmpty()) return
+            val bytes = try {
+                gunzipIfNeeded(message)
+            } catch (_: IOException) {
+                return // un mensaje roto: se pierde ese pedazo, no el video
+            }
+            if (bytes.isEmpty()) return
             val chunk = if (!aligned) {
                 alignBuf.write(bytes)
                 var acc = alignBuf.toByteArray()
@@ -141,7 +150,14 @@ class ByteQueueStream(
                 if (alignedLen == 0) return
                 if (alignedLen == combined.size) combined else combined.copyOfRange(0, alignedLen)
             }
-            while (!queue.offer(chunk)) queue.poll()
+            queue.offer(chunk)
+            // Algunos sitios mandan pedazos de casi 1 MB: el tope va por bytes, no por mensajes
+            if (queuedBytes.addAndGet(chunk.size.toLong()) > MAX_QUEUED_BYTES) {
+                while (queuedBytes.get() > MAX_QUEUED_BYTES && queue.size > 1) {
+                    val oldest = queue.poll() ?: break
+                    queuedBytes.addAndGet(-oldest.size.toLong())
+                }
+            }
             firstData.countDown()
         }
     }
@@ -195,6 +211,7 @@ class ByteQueueStream(
                 if (!closed && cancelled?.get() != true) failure?.let { throw IOException(it) }
                 return -1
             }
+            queuedBytes.addAndGet(-next.size.toLong())
             current = next
             position = 0
         }
@@ -211,9 +228,28 @@ class ByteQueueStream(
     companion object {
         private const val TS_PACKET = 188
         private const val POLL_SLICE_MS = 100L
-        /** Unos segundos de video: los mensajes de JSMpeg son de pocos KB. */
-        private const val MAX_CHUNKS = 2048
+        /** Unos cuantos segundos de video en vivo; lo que pase de esto se descarta (lo más viejo). */
+        private const val MAX_QUEUED_BYTES = 16L * 1024 * 1024
         private val END = ByteArray(0)
+
+        private const val MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+
+        /** Algunos sitios mandan cada mensaje del WebSocket comprimido con gzip (1f 8b). */
+        internal fun gunzipIfNeeded(bytes: ByteArray): ByteArray {
+            if (bytes.size < 2 || bytes[0] != 0x1F.toByte() || bytes[1] != 0x8B.toByte()) return bytes
+            return GZIPInputStream(bytes.inputStream()).use { input ->
+                val out = java.io.ByteArrayOutputStream(bytes.size * 2)
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    // El mensaje lo manda el sitio: uno que se infla sin fin no puede llenar la memoria
+                    if (out.size() > MAX_MESSAGE_BYTES) throw java.io.IOException("Mensaje comprimido demasiado grande")
+                }
+                out.toByteArray()
+            }
+        }
 
         /** Desde el primer 0x47 seguido de otro a 188 bytes (o al completar un paquete exacto); null si no hay ninguno. */
         internal fun alignToTs(bytes: ByteArray): ByteArray? {

@@ -14,6 +14,7 @@ import com.personal.castly.data.db.FavoriteCategory
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.repository.FavoritesRepository
 import com.personal.castly.data.settings.AppSettings
+import com.personal.castly.data.settings.EpisodeSupport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -358,6 +359,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** La página [page] de la pestaña, que tiene un video, enlaza al próximo capítulo ([next]). */
+    fun onNextEpisodeFound(tabId: String, page: String, next: String) {
+        val tab = tabManager.tab(tabId) ?: return
+        if (PageVideoResolver.siteOf(page) != null) return // VK, Dailymotion y Vimeo no enlazan capítulos
+        tab.nextEpisode = page to next
+        AppSettings.setEpisodeSite(page, EpisodeSupport.FOUND)
+        CastManager.onNextEpisodeFound(page, next)
+    }
+
     /** Segmentos, claves y subtítulos de un stream: nunca son "el video" a castear. */
     private fun isSegmentOrAuxiliary(url: String): Boolean {
         val path = url.substringBefore('?').substringBefore('#').lowercase()
@@ -497,12 +507,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tab != null -> withTabUserAgent(raw, tab)
             else -> raw
         }
-        val effectiveTitle = pageTitle?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("http") }
+        // Algunos sitios cambian de video sin recargar y el título de la pestaña puede ser el del anterior
+        val resolved = withUa.title != null && PageVideoResolver.siteOf(withUa.pageUrl) != null
+        val effectiveTitle = withUa.title.takeIf { resolved }
+            ?: pageTitle?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("http") }
             ?: tab?.title?.takeIf { it.isNotEmpty() && !it.startsWith("http") }
             ?: withUa.title
-        val page = tab?.url?.takeIf { it.isNotBlank() } ?: _uiState.value.currentUrl.takeIf { it.isNotBlank() }
+        val page = withUa.pageUrl.takeIf { resolved }
+            ?: tab?.url?.takeIf { it.isNotBlank() } ?: _uiState.value.currentUrl.takeIf { it.isNotBlank() }
         val subtitles = (withUa.subtitles + tab?.pageSubtitles?.values.orEmpty()).distinctBy { it.url }
-        return withUa.copy(title = effectiveTitle, pageUrl = page, subtitles = subtitles)
+        val next = withUa.nextPage ?: tab?.nextEpisode?.takeIf { it.first == page }?.second
+        return withUa.copy(title = effectiveTitle, pageUrl = page, subtitles = subtitles, nextPage = next)
     }
 
     /**

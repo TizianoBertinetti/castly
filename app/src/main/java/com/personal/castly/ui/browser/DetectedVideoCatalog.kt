@@ -35,13 +35,20 @@ internal class DetectedVideoCatalog {
                 ?: cur.sourceFrame
                 ?: videoUrl.sourceFrame
             val mergedHeaders = if (videoUrl.headers.isNotEmpty()) cur.headers + videoUrl.headers else cur.headers
-            if (betterType == cur.type && mergedHeaders == cur.headers && betterFrame == cur.sourceFrame) {
+            val betterMaster = cur.isMasterPlaylist || videoUrl.isMasterPlaylist
+            if (betterType == cur.type && mergedHeaders == cur.headers && betterFrame == cur.sourceFrame && betterMaster == cur.isMasterPlaylist) {
                 return false
             }
-            entries[existingIdx] = Entry(
-                cur.copy(type = betterType, headers = mergedHeaders, sourceFrame = betterFrame),
-                entries[existingIdx].detectedAtMs
+            val updated = cur.copy(
+                type = betterType,
+                headers = mergedHeaders,
+                sourceFrame = betterFrame,
+                isMasterPlaylist = betterMaster
             )
+            entries[existingIdx] = Entry(updated, entries[existingIdx].detectedAtMs)
+            if (betterMaster && !cur.isMasterPlaylist) {
+                absorbSubvariants(updated)
+            }
             sortAndTrim()
             return true
         }
@@ -59,22 +66,14 @@ internal class DetectedVideoCatalog {
         if (videoUrl.type == StreamType.HLS) {
             // Si ya hay un master en la misma carpeta (o carpeta padre), cualquier variante posterior
             // (p. ej. cambio adaptativo de calidad pasados 8 s) pertenece al mismo stream y no se duplica.
-            if (entries.any { it.video.type == StreamType.HLS && isSubvariantOfMaster(it.video.url, videoUrl.url) }) {
+            if (entries.any { it.video.type == StreamType.HLS && isSubvariantOfMaster(it.video, videoUrl) }) {
                 return false
             }
             // Si llega el master después que sus variantes, reemplaza todas esas variantes previas.
-            if (looksLikeMasterPlaylist(videoUrl.url)) {
-                val subIndices = entries.indices.filter { idx ->
-                    val existing = entries[idx].video
-                    existing.type == StreamType.HLS &&
-                        !looksLikeMasterPlaylist(existing.url) &&
-                        isSubvariantOfMaster(videoUrl.url, existing.url)
-                }
-                if (subIndices.isNotEmpty()) {
-                    val replacedUrls = subIndices.map { entries[it].video.url }.toSet()
-                    for (idx in subIndices.asReversed()) entries.removeAt(idx)
+            if (isMasterCandidate(videoUrl)) {
+                val replaced = absorbSubvariants(videoUrl)
+                if (replaced) {
                     entries += Entry(videoUrl, nowMs)
-                    if (selectedUrl in replacedUrls) selectedUrl = videoUrl.url
                     sortAndTrim()
                     return true
                 }
@@ -86,7 +85,7 @@ internal class DetectedVideoCatalog {
             }
             if (groupIdx >= 0) {
                 val existing = entries[groupIdx].video
-                if (looksLikeMasterPlaylist(videoUrl.url) && !looksLikeMasterPlaylist(existing.url)) {
+                if (isMasterCandidate(videoUrl) && !isMasterCandidate(existing)) {
                     entries[groupIdx] = Entry(videoUrl, nowMs)
                     if (selectedUrl == existing.url) selectedUrl = videoUrl.url
                     sortAndTrim()
@@ -130,9 +129,24 @@ internal class DetectedVideoCatalog {
         selectedUrl = null
     }
 
+    private fun absorbSubvariants(master: VideoUrl): Boolean {
+        val subIndices = entries.indices.filter { idx ->
+            val existing = entries[idx].video
+            existing.url != master.url &&
+                existing.type == StreamType.HLS &&
+                isSubvariantOfMaster(master, existing)
+        }
+        if (subIndices.isEmpty()) return false
+        val replacedUrls = subIndices.map { entries[it].video.url }.toSet()
+        for (idx in subIndices.asReversed()) entries.removeAt(idx)
+        if (selectedUrl in replacedUrls) selectedUrl = master.url
+        return true
+    }
+
     private fun sortAndTrim() {
         entries.sortWith(
             compareByDescending<Entry> { priority(it.video.type) }
+                .thenByDescending { it.video.isMasterPlaylist }
                 .thenByDescending { it.detectedAtMs }
         )
         while (entries.size > MAX_DETECTED_VIDEOS) {
@@ -152,23 +166,42 @@ internal class DetectedVideoCatalog {
             StreamType.UNKNOWN -> 0
         }
 
+        private fun looksExplicitlyMaster(url: String): Boolean {
+            val file = url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase()
+            return "master" in file
+        }
+
         private fun looksLikeMasterPlaylist(url: String): Boolean {
             val path = url.substringBefore('?').substringBefore('#').lowercase()
             return "master" in path || "playlist" in path
         }
 
-        internal fun isSubvariantOfMaster(masterUrl: String, candidateUrl: String): Boolean {
-            if (!looksLikeMasterPlaylist(masterUrl) || looksLikeMasterPlaylist(candidateUrl)) return false
-            return isInsideFolderOf(masterUrl, candidateUrl)
+        private fun isMasterCandidate(video: VideoUrl): Boolean =
+            video.isMasterPlaylist || looksLikeMasterPlaylist(video.url)
+
+        internal fun isSubvariantOfMaster(masterUrl: String, candidateUrl: String): Boolean =
+            isSubvariantOfMaster(VideoUrl(masterUrl, StreamType.HLS), VideoUrl(candidateUrl, StreamType.HLS))
+
+        internal fun isSubvariantOfMaster(master: VideoUrl, candidate: VideoUrl): Boolean {
+            if (!isMasterCandidate(master) || candidate.isMasterPlaylist) return false
+            val m = hostAndParentDir(master.url) ?: return false
+            val c = hostAndParentDir(candidate.url) ?: return false
+            if (m.first != c.first) return false
+            val masterDir = m.second
+            val candDir = c.second
+            if (candDir == masterDir) {
+                return if (master.isMasterPlaylist || looksExplicitlyMaster(master.url)) !looksExplicitlyMaster(candidate.url)
+                else !looksLikeMasterPlaylist(candidate.url)
+            }
+            // Subcarpeta del master (p. ej. /<id>/2/streamPlaylist-live.m3u8 o /audio/streamPlaylist-live.m3u8):
+            // es variante/pista del mismo stream aunque el nombre incluya "playlist".
+            return candDir.startsWith("$masterDir/") && !looksExplicitlyMaster(candidate.url)
         }
 
         private fun isInsideFolderOf(manifestUrl: String, candidateUrl: String): Boolean {
             val m = hostAndParentDir(manifestUrl) ?: return false
             val c = hostAndParentDir(candidateUrl) ?: return false
-            if (m.first != c.first) return false
-            val masterDir = m.second
-            val candDir = c.second
-            return candDir == masterDir || candDir.startsWith("$masterDir/")
+            return m.first == c.first && (c.second == m.second || c.second.startsWith("${m.second}/"))
         }
 
         internal fun sameHostAndParentDir(a: String, b: String): Boolean {

@@ -52,6 +52,8 @@ class ChromecastClient(
     @Volatile private var connected = false
     @Volatile private var lastInboundAtMs = 0L
 
+    private val inboundLog = java.util.ArrayDeque<String>()
+
     @Volatile private var receiverStatus: CastV2Protocol.CastReceiverStatus? = null
     @Volatile private var mediaStatus: CastV2Protocol.CastMediaStatus? = null
 
@@ -65,6 +67,16 @@ class ChromecastClient(
     fun latestReceiverStatus(): CastV2Protocol.CastReceiverStatus? = receiverStatus
 
     fun latestMediaStatus(): CastV2Protocol.CastMediaStatus? = mediaStatus
+
+    /** Últimos mensajes que mandó el TV (sin heartbeats), para el informe de un envío fallido. */
+    fun inboundSummary(): String = synchronized(inboundLog) {
+        if (inboundLog.isEmpty()) "el TV no mandó ningún mensaje" else inboundLog.joinToString(" · ")
+    }
+
+    private fun logInbound(entry: String) = synchronized(inboundLog) {
+        if (inboundLog.size >= INBOUND_LOG_SIZE) inboundLog.removeFirst()
+        inboundLog.addLast(entry)
+    }
 
     fun connect() {
         val outSocket: Socket
@@ -103,30 +115,74 @@ class ChromecastClient(
 
         val waiter = LaunchWaiter(appId, CompletableFuture())
         launchWaiters.add(waiter)
+        var reqId = requestIds.getAndIncrement()
+        var reply = CompletableFuture<Map<String, Any?>>()
+        pendingRequests[reqId] = reply
+        var retriedCancelled = false
         try {
-            val reqId = requestIds.getAndIncrement()
-            val reply = sendRequest(
-                destinationId = CastV2Protocol.RECEIVER_ID,
-                namespace = CastV2Protocol.NS_RECEIVER,
-                payloadUtf8 = CastV2Protocol.launchJson(reqId, appId),
-                requestId = reqId,
-                timeoutMs = timeoutMs
-            )
-            if (reply.str("type") == "LAUNCH_ERROR") {
-                val reason = reply.str("reason") ?: "error al abrir el receptor"
-                throw IOException("Chromecast no pudo iniciar el reproductor ($reason)")
+            sendMessage(CastV2Protocol.RECEIVER_ID, CastV2Protocol.NS_RECEIVER, CastV2Protocol.launchJson(reqId, appId))
+            // El receptor puede contestar el LAUNCH con su requestId o solo difundir un RECEIVER_STATUS
+            // (requestId 0) cuando la app ya abrió; algunos Google TV tardan en despertar. Como VLC
+            // (chromecast_ctrl.cpp, estado Launching), cualquier RECEIVER_STATUS con la app y su
+            // transportId alcanza; mientras, se le pregunta el estado cada pocos segundos.
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var nextPollAt = System.currentTimeMillis() + LAUNCH_POLL_MS
+            while (true) {
+                if (waiter.future.isDone) {
+                    val transport = waiter.future.get().transportId
+                        ?: throw IOException("El TV no devolvió transportId para $appId")
+                    connectTransport(transport)
+                    return transport
+                }
+                if (reply.isDone) {
+                    val answer = reply.get()
+                    if (answer.str("type") == "LAUNCH_ERROR" && answer.str("reason") == "CANCELLED" && !retriedCancelled) {
+                        // Igual que pychromecast: un LAUNCH cancelado (otra app cerrándose) se reintenta una vez.
+                        retriedCancelled = true
+                        pendingRequests.remove(reqId)
+                        reqId = requestIds.getAndIncrement()
+                        reply = CompletableFuture()
+                        pendingRequests[reqId] = reply
+                        sendMessage(CastV2Protocol.RECEIVER_ID, CastV2Protocol.NS_RECEIVER, CastV2Protocol.launchJson(reqId, appId))
+                        continue
+                    }
+                    if (answer.str("type") == "LAUNCH_ERROR") {
+                        val reason = answer.str("reason") ?: "error al abrir el receptor"
+                        throw IOException("El TV no pudo abrir el reproductor de Google Cast ($reason)")
+                    }
+                    CastV2Protocol.parseReceiverStatus(answer, appId)
+                        ?.takeIf { it.appId == appId && !it.transportId.isNullOrBlank() }
+                        ?.let { ready ->
+                            connectTransport(ready.transportId!!)
+                            return ready.transportId
+                        }
+                }
+                val now = System.currentTimeMillis()
+                if (now >= deadline) {
+                    throw IOException(
+                        "El TV no abrió el reproductor de Google Cast en ${timeoutMs / 1000} s. " +
+                            "Probá prender la tele antes de mandar el video."
+                    )
+                }
+                if (!isAlive()) throw IOException("Se cortó la conexión con el TV mientras abría el reproductor")
+                if (now >= nextPollAt) {
+                    nextPollAt = now + LAUNCH_POLL_MS
+                    runCatching {
+                        sendMessage(
+                            CastV2Protocol.RECEIVER_ID,
+                            CastV2Protocol.NS_RECEIVER,
+                            CastV2Protocol.getStatusJson(requestIds.getAndIncrement())
+                        )
+                    }
+                }
+                runCatching { CompletableFuture.anyOf(waiter.future, reply).get(200, TimeUnit.MILLISECONDS) }
             }
-            val parsedReply = CastV2Protocol.parseReceiverStatus(reply, appId)
-            val transport = parsedReply?.takeIf { it.appId == appId && !it.transportId.isNullOrBlank() }?.transportId
-                ?: waiter.future.get(timeoutMs, TimeUnit.MILLISECONDS).transportId
-                ?: throw IOException("Chromecast no devolvió transportId para $appId")
-            connectTransport(transport)
-            return transport
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
-            throw IOException("Chromecast no abrió el reproductor a tiempo: ${e.message}")
+            throw IOException("El TV no abrió el reproductor a tiempo: ${e.cause?.message ?: e.message ?: e.javaClass.simpleName}")
         } finally {
+            pendingRequests.remove(reqId)
             launchWaiters.remove(waiter)
         }
     }
@@ -139,6 +195,7 @@ class ChromecastClient(
         startTimeSec: Double = 0.0,
         hlsSegmentFormat: String? = null,
         subtitlesVttUrl: String? = null,
+        subtitlesLanguage: String? = null,
         timeoutMs: Long = LOAD_TIMEOUT_MS
     ): Result<CastV2Protocol.CastMediaStatus> = runCatching {
         val transportId = ensureMediaApp()
@@ -151,7 +208,8 @@ class ChromecastClient(
             isLive = isLive,
             startTimeSec = startTimeSec,
             hlsSegmentFormat = hlsSegmentFormat,
-            subtitlesVttUrl = subtitlesVttUrl
+            subtitlesVttUrl = subtitlesVttUrl,
+            subtitlesLanguage = subtitlesLanguage
         )
         val reply = sendRequest(
             destinationId = transportId,
@@ -372,7 +430,7 @@ class ChromecastClient(
         } catch (e: IOException) {
             throw e
         } catch (e: Exception) {
-            throw IOException("Sin respuesta de Chromecast: ${e.message}")
+            throw IOException("El TV no respondió en ${timeoutMs / 1000} s")
         } finally {
             pendingRequests.remove(requestId)
         }
@@ -444,6 +502,8 @@ class ChromecastClient(
             return
         }
 
+        logInbound(describeInbound(msg.namespace, type, obj))
+
         if (msg.namespace == CastV2Protocol.NS_CONNECTION && type == "CLOSE") {
             connectedTransports.remove(msg.sourceId)
             if (msg.sourceId == receiverStatus?.transportId) {
@@ -474,6 +534,21 @@ class ChromecastClient(
         }
     }
 
+    private fun describeInbound(namespace: String, type: String?, obj: Map<String, Any?>): String {
+        val ns = namespace.substringAfterLast('.')
+        val base = "$ns:${type ?: "?"}"
+        if (type == "RECEIVER_STATUS") {
+            val status = obj["status"] as? Map<*, *>
+            val apps = (status?.get("applications") as? List<*>)
+                ?.mapNotNull { (it as? Map<*, *>)?.get("appId") as? String }
+                .orEmpty()
+            val standby = status?.get("isStandBy")?.let { " reposo=$it" }.orEmpty()
+            return "$base apps=${apps.ifEmpty { listOf("ninguna") }.joinToString(",")}$standby"
+        }
+        if (type == "LAUNCH_ERROR" || type == "LOAD_FAILED") return "$base ${obj["reason"] ?: obj["detailedErrorCode"] ?: ""}".trim()
+        return base
+    }
+
     private fun failAllPending(error: IOException) {
         for ((key, future) in pendingRequests) {
             if (pendingRequests.remove(key, future)) {
@@ -490,7 +565,10 @@ class ChromecastClient(
         const val DEFAULT_HEARTBEAT_TIMEOUT_MS = 16_000L
         private const val CONNECT_TIMEOUT_MS = 4_000
         private const val COMMAND_TIMEOUT_MS = 2_500L
-        private const val LAUNCH_TIMEOUT_MS = 12_000L
+        /** Un Google TV en reposo puede tardar bastante en abrir el reproductor de Google Cast. */
+        private const val LAUNCH_TIMEOUT_MS = 30_000L
+        private const val LAUNCH_POLL_MS = 3_000L
+        private const val INBOUND_LOG_SIZE = 8
         private const val LOAD_TIMEOUT_MS = 15_000L
 
         /**

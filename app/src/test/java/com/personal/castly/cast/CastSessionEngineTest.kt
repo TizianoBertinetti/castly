@@ -217,7 +217,7 @@ class CastSessionEngineTest {
             seekHlsCalls += targetSec
             return session.copy(id = "seek-${targetSec.toInt()}", startOffsetSec = targetSec)
         }
-        override fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track) =
+        override fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track?) =
             session.copy(subtitles = track)
 
         override fun upstreamHeaders(video: VideoUrl) = video.headers
@@ -241,6 +241,9 @@ class CastSessionEngineTest {
         ): Subtitles.Track? = null
         override suspend fun freshVideo(video: VideoUrl) = onFreshVideo(video)
 
+        val reopened = CopyOnWriteArrayList<VideoUrl>()
+        var onReopen: suspend (VideoUrl) -> VideoUrl? = { null }
+        override suspend fun reopenPage(video: VideoUrl): VideoUrl? { reopened += video; return onReopen(video) }
         override fun savedChoiceFor(device: DiscoveredDevice?, video: VideoUrl) = savedChoice
         override fun rememberTv(locationUrl: String) { rememberedTvs += locationUrl }
         override fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice) {
@@ -253,6 +256,8 @@ class CastSessionEngineTest {
         override fun updateHistoryProgress(pageUrl: String?, streamUrl: String, positionMs: Long, durationMs: Long) {
             progressUpdates += (positionMs to durationMs)
         }
+        @Volatile var autoNext = true
+        override fun autoNextEpisode() = autoNext
         override fun nextFromQueue(): VideoUrl? = if (queue.isNotEmpty()) queue.removeAt(0) else null
         override fun takeFromQueue(video: VideoUrl): VideoUrl? {
             val idx = queue.indexOfFirst { it.url == video.url && it.pageUrl == video.pageUrl }
@@ -1188,4 +1193,173 @@ class CastSessionEngineTest {
 
     private fun FakeCastEnvironment.sessionStateActiveOrPolled(engine: CastSessionEngine, expectedPos: Long): Boolean =
         engine.sessionState.value.isCasting && engine.sessionState.value.positionMs == expectedPos
+
+    private val episode1 = VideoUrl(
+        "https://cdn/1.m3u8", StreamType.HLS, mapOf("User-Agent" to "UA", "Referer" to "https://site/"),
+        title = "Serie 1x01", pageUrl = "https://site/1x01", nextPage = "https://site/1x02"
+    )
+
+    /** Castea [video], lo deja llegar al final y espera a que pase algo después. */
+    private suspend fun playToTheEnd(env: FakeCastEnvironment, video: VideoUrl, done: (CastSessionEngine) -> Boolean): CastSessionEngine {
+        env.positionInfo = DlnaController.PositionInfo(110_000L, 120_000L, "http://192.168.1.10:46000/s/stream.ts")
+        val engine = newEngine(
+            env,
+            EngineConfig(
+                ioDispatcher = Dispatchers.Default, pollIntervalMs = 15L, naturalEndMs = 30_000L,
+                watcherFactory = { PlaybackWatcher(stoppedAfterMs = 20L) }
+            )
+        )
+        engine.castTo(testDevice(), video)
+        awaitUntil { engine.sessionState.value.positionMs == 110_000L }
+        env.transportInfo = DlnaController.TransportInfo("STOPPED", "OK")
+        awaitUntil {
+            env.now.addAndGet(30L)
+            done(engine)
+        }
+        return engine
+    }
+
+    @Test
+    fun `al terminar un capitulo abre la pagina del siguiente y lo manda`() = runBlocking {
+        val asked = CopyOnWriteArrayList<VideoUrl>()
+        val env = FakeCastEnvironment().apply {
+            onFreshVideo = {
+                asked += it
+                VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Serie 1x02", pageUrl = it.url, nextPage = "https://site/1x03")
+            }
+        }
+        val engine = playToTheEnd(env, episode1) { env.castCalls.size >= 2 }
+
+        val page = asked.single()
+        assertTrue(page.isPendingPage)
+        assertEquals("https://site/1x02", page.url)
+        assertEquals("solo viaja el User-Agent", mapOf("User-Agent" to "UA"), page.headers)
+        assertEquals("Serie 1x02", engine.sessionState.value.videoTitle)
+        assertTrue("queda listo para seguir con el 1x03", engine.sessionState.value.hasNextEpisode)
+    }
+
+    @Test
+    fun `la cola va antes que el siguiente capitulo`() = runBlocking {
+        val env = FakeCastEnvironment().apply { queue += VideoUrl("https://cdn/peli.m3u8", StreamType.HLS, title = "Peli") }
+        val engine = playToTheEnd(env, episode1) { env.castCalls.size >= 2 }
+        assertEquals("Peli", engine.sessionState.value.videoTitle)
+    }
+
+    @Test
+    fun `con el ajuste apagado termina ahi pero el boton Siguiente anda igual`() = runBlocking {
+        val env = FakeCastEnvironment().apply { autoNext = false }
+        playToTheEnd(env, episode1) { !it.sessionState.value.isCasting }
+        assertEquals(1, env.castCalls.size)
+
+        val manual = FakeCastEnvironment().apply {
+            autoNext = false
+            onFreshVideo = { VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Serie 1x02", pageUrl = it.url) }
+        }
+        val engine = newEngine(manual)
+        engine.castTo(testDevice(), episode1)
+        assertTrue(engine.sessionState.value.hasNextEpisode)
+        engine.playNext()
+        awaitUntil { manual.castCalls.size >= 2 }
+        assertEquals("Serie 1x02", engine.sessionState.value.videoTitle)
+        assertFalse(engine.sessionState.value.hasNextEpisode)
+    }
+
+    @Test
+    fun `si el siguiente capitulo no se puede abrir corta sin quedar colgado`() = runBlocking {
+        val env = FakeCastEnvironment().apply { onFreshVideo = { null } }
+        val engine = playToTheEnd(env, episode1) { !it.sessionState.value.isCasting }
+        assertEquals(1, env.castCalls.size)
+        assertTrue(env.playbackServiceStopped.get() > 0)
+        assertFalse(engine.sessionState.value.isBuffering)
+    }
+
+    @Test
+    fun `el link al siguiente puede aparecer despues de mandar el video`() = runBlocking {
+        val env = FakeCastEnvironment()
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), episode1.copy(nextPage = null))
+        assertFalse(engine.sessionState.value.hasNextEpisode)
+        engine.onNextEpisodeFound("https://site/otra", "https://site/otra-2")
+        assertFalse("es de otra página", engine.sessionState.value.hasNextEpisode)
+        engine.onNextEpisodeFound("https://site/1x01", "https://site/1x02")
+        assertTrue(engine.sessionState.value.hasNextEpisode)
+    }
+
+    private val saved = VideoUrl("https://cdn/viejo.m3u8", StreamType.HLS, title = "Canal", pageUrl = "https://canales/?o=3")
+
+    /** Solo abre el stream nuevo: el guardado contesta 403, como un enlace vencido. */
+    private fun expiredEnv() = FakeCastEnvironment().apply {
+        val ok = onPrepare
+        onPrepare = { video, choice, cap, report ->
+            if ("viejo" in video.url) throw java.io.IOException("HTTP 403") else ok(video, choice, cap, report)
+        }
+    }
+
+    @Test
+    fun `si el enlace del historial vencio abre la pagina y manda el nuevo`() = runBlocking {
+        val env = expiredEnv().apply { onReopen = { it.copy(url = "https://cdn/nuevo.m3u8") } }
+        val engine = newEngine(env)
+        engine.startRecast(testDevice(), saved)
+        awaitUntil { env.recordedHistory.isNotEmpty() }
+        assertEquals("https://cdn/nuevo.m3u8", env.recordedHistory.single().first.url)
+        assertEquals(1, env.reopened.size)
+        assertNull(engine.failure.value)
+    }
+
+    @Test
+    fun `si la pagina tampoco da el video avisa y no insiste`() = runBlocking {
+        val none = expiredEnv()
+        val engine = newEngine(none)
+        engine.startRecast(testDevice(), saved)
+        awaitUntil { engine.sessionState.value.error != null }
+        assertEquals(1, none.reopened.size)
+
+        // Y si lo que encuentra tampoco abre, no queda dando vueltas
+        val again = expiredEnv().apply { onReopen = { it } }
+        val other = newEngine(again)
+        other.startRecast(testDevice(), saved)
+        awaitUntil { other.sessionState.value.error != null }
+        assertEquals(1, again.reopened.size)
+    }
+
+    @Test
+    fun `detener mientras reabre la pagina no manda nada`() = runBlocking {
+        val env = expiredEnv().apply { onReopen = { delay(300); it.copy(url = "https://cdn/nuevo.m3u8") } }
+        val engine = newEngine(env)
+        engine.startRecast(testDevice(), saved)
+        awaitUntil { env.reopened.isNotEmpty() }
+        engine.stop()
+        delay(500)
+        assertTrue(env.castCalls.isEmpty())
+        assertFalse(engine.sessionState.value.isCasting)
+    }
+
+    @Test
+    fun `cambiar solo los subtitulos no vuelve a pedir el video y avisa si no cargan`() = runBlocking {
+        val env = FakeCastEnvironment()
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "Peli"))
+        assertEquals(1, env.prepareChoices.size)
+        engine.changeChoice(engine.choice.value.copy(subtitles = true, subtitleUrl = "https://cdn/en.vtt"))
+        awaitUntil { env.castCalls.size == 2 }
+        assertEquals("mismo video", 1, env.prepareChoices.size)
+        assertTrue(env.messages.any { "subtítulos elegidos" in it })
+
+        // Calidad y enseguida subtítulos: el segundo cambio no puede perder el primero
+        engine.changeChoice(engine.choice.value.copy(maxHeight = 480))
+        engine.changeChoice(engine.choice.value.copy(subtitleOffsetMs = 500L))
+        awaitUntil { env.castCalls.size == 3 }
+        assertEquals(480, env.prepareChoices.last().first.maxHeight)
+    }
+
+    @Test
+    fun `al cambiar de video guarda por donde iba el anterior`() = runBlocking {
+        val env = FakeCastEnvironment().apply { positionInfo = DlnaController.PositionInfo(50_000L, 120_000L, "x") }
+        val engine = newEngine(env, EngineConfig(ioDispatcher = Dispatchers.Default, pollIntervalMs = 15L, progressSaveEvery = 10_000))
+        engine.castTo(testDevice(), VideoUrl("https://cdn/a.m3u8", StreamType.HLS, title = "A"))
+        awaitUntil { engine.sessionState.value.positionMs == 50_000L }
+        engine.startRecast(testDevice(), VideoUrl("https://cdn/b.m3u8", StreamType.HLS, title = "B"))
+        awaitUntil { env.castCalls.size == 2 }
+        assertTrue(env.progressUpdates.any { it.first == 50_000L })
+    }
 }

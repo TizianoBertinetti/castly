@@ -105,6 +105,7 @@
 
     const reported = new Set();
     const hlsReported = new Set();
+    const hlsMasterReported = new Set();
     const dashReported = new Set();
 
     function bridge(method, absolute) {
@@ -181,6 +182,15 @@
         bridge('onHlsDetected', absolute);
     }
 
+    function reportHlsMasterResponse(url) {
+        const absolute = toAbsolute(urlOf(url));
+        if (!absolute || !absolute.startsWith('http') || audioReported.has(absolute) || hlsMasterReported.has(absolute)) return;
+        hlsMasterReported.add(absolute);
+        hlsReported.add(absolute);
+        reported.add(absolute);
+        bridge('onHlsMasterDetected', absolute);
+    }
+
     // Lo que nombra un playlist (calidades, audios, pedazos .mp4 o .vtt) es parte del mismo video. Sin
     // esto, un HLS cortado en .mp4 aparecía como una docena de videos.
     const MAX_PARTS = 6000;
@@ -216,7 +226,8 @@
     function reportHlsText(url, text) {
         if (!startsWithM3u(text)) return;
         reportPlaylistParts(url, text);
-        reportHlsResponse(url);
+        if (isHlsMasterText(text)) reportHlsMasterResponse(url);
+        else reportHlsResponse(url);
     }
 
     function reportDashResponse(url) {
@@ -350,6 +361,10 @@
         return typeof text === 'string' && text.replace(/^﻿/, '').trimStart().startsWith('#EXTM3U');
     }
 
+    function isHlsMasterText(text) {
+        return startsWithM3u(text) && /#EXT-X-STREAM-INF\b/i.test(text);
+    }
+
     function startsWithMpd(text) {
         if (typeof text !== 'string') return false;
         const head = text.replace(/^﻿/, '').trimStart().slice(0, 1024)
@@ -365,6 +380,18 @@
             if (bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3; // BOM
             while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x0A || bytes[i] === 0x0D || bytes[i] === 0x09)) i++;
             return M3U_BYTES.every((b, k) => bytes[i + k] === b);
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function bytesLookLikeHlsMaster(buffer) {
+        try {
+            if (!bytesStartWithM3u(buffer)) return false;
+            const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 4096));
+            let text = '';
+            for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+            return /#EXT-X-STREAM-INF\b/i.test(text);
         } catch (e) {
             return false;
         }
@@ -504,7 +531,7 @@
         reader.read().then(function(chunk) {
             if (chunk && chunk.value) {
                 const slice = chunk.value.buffer.slice(
-                    chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 512)
+                    chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 4096)
                 );
                 if (bytesStartWithM3u(slice)) {
                     whole.text().then(function(text) { reportHlsText(url, text); }).catch(function() { reportHlsResponse(url); });
@@ -606,6 +633,30 @@
         return nativeBtoa.call(window, text);
     }
 
+    function isGzip(bytes) {
+        return bytes.length > 2 && bytes[0] === 0x1F && bytes[1] === 0x8B;
+    }
+
+    /**
+     * Algunos players mandan cada mensaje comprimido con gzip,
+     * y su socket de resultados manda JSON también comprimido: para saber qué es hay que descomprimirlo.
+     */
+    function withDecoded(bytes, use) {
+        if (!isGzip(bytes)) return use(bytes);
+        if (typeof DecompressionStream !== 'function') return;
+        try {
+            const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+            new Response(stream).arrayBuffer().then(function(buffer) { use(new Uint8Array(buffer)); }).catch(function() {});
+        } catch (e) {}
+    }
+
+    /** JSON o texto (resultados en vivo, chat): nunca es el video. */
+    function looksLikeText(bytes) {
+        let i = 0;
+        while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x0A || bytes[i] === 0x0D || bytes[i] === 0x09)) i++;
+        return i < bytes.length && (bytes[i] === 0x5B || bytes[i] === 0x7B || bytes[i] === 0x22);
+    }
+
     function watchSocket(ws, rawUrl) {
         let url;
         try {
@@ -619,6 +670,7 @@
         let relaying = false;
         let relayCheck = null;
         let pendingChain = null;
+        let decided = false;
 
         function cleanup() {
             if (relayCheck) {
@@ -628,27 +680,32 @@
             window.removeEventListener('pagehide', cleanup);
         }
 
-        function handleBytes(bytes) {
+        function handleBytes(raw) {
             if (isTs) {
-                if (relaying) bridgeWs('onWebSocketData', url, toBase64(bytes));
+                // Tal cual llega (comprimido o no): el celular lo descomprime
+                if (relaying) bridgeWs('onWebSocketData', url, toBase64(raw));
                 return;
             }
-            if (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES) return;
-            seen++;
-            seenBytes += bytes.length;
-            if (startsWithTs(bytes)) {
-                isTs = true;
-                bridgeWs('onWebSocketStream', url, window.location.href);
-                if (!relayCheck) {
-                    // El celular avisa si quiere los datos (no pudo abrir su propio socket)
-                    relayCheck = setInterval(function() {
-                        relaying = bridgeWs('isRelaying', url) === true;
-                    }, 1000);
+            if (decided) return;
+            withDecoded(raw, function(bytes) {
+                if (isTs || decided || looksLikeText(bytes)) return;
+                seen++;
+                seenBytes += bytes.length;
+                if (startsWithTs(bytes)) {
+                    isTs = true;
+                    bridgeWs('onWebSocketStream', url, window.location.href);
+                    if (!relayCheck) {
+                        // El celular avisa si quiere los datos (no pudo abrir su propio socket)
+                        relayCheck = setInterval(function() {
+                            relaying = bridgeWs('isRelaying', url) === true;
+                        }, 1000);
+                    }
+                } else if (startsWithJsmp(bytes) ||
+                    (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES)) {
+                    decided = true;
+                    bridgeWs('onUnsupportedPlayer', 'websocket', url);
                 }
-            } else if (startsWithJsmp(bytes) ||
-                (seen >= SNIFF_MESSAGES && seenBytes >= UNSUPPORTED_AFTER_BYTES)) {
-                bridgeWs('onUnsupportedPlayer', 'websocket', url);
-            }
+            });
         }
 
         ws.addEventListener('message', function(event) {

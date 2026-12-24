@@ -119,6 +119,18 @@ class FullJourneyInstrumentedTest {
     }
 
     @Test
+    fun siguienteAbreLaPaginaDelProximoCapituloYLoManda() {
+        sendFromPage("serie-prueba-1x01.html")
+        waitFor("que Castly encuentre el próximo capítulo") { CastManager.sessionState.value.hasNextEpisode }
+        watched = false
+        CastManager.playNext()
+        waitFor("que la TV reciba el capítulo 2; pidió ${tv.actions()}, error $failure", 60_000) { watched || failure != null }
+        assertEquals(null, failure)
+        assertTrue("serie-prueba-1x02.html" in site.requests)
+        assertTrue(CastManager.sessionState.value.videoTitle.orEmpty().contains("1x02"))
+    }
+
+    @Test
     fun unH265LlegaConvertidoYConSubtitulos() {
         AppSettings.setConversionFor(tv.device.locationUrl, Conversion(ConvertMode.ALL, burnSubtitles = true))
         sendFromPage("h265.html")
@@ -253,6 +265,8 @@ class FullJourneyInstrumentedTest {
         private fun answer(path: String): Pair<String, ByteArray?>? = when (path) {
             "comun.html" -> "text/html" to page("Película de prueba", "ts.m3u8", "")
             "h265.html" -> "text/html" to page("Serie de prueba 1x01", "hevc.m3u8", "<track kind='subtitles' srclang='es' label='Español' src='subtitulos.vtt' default>")
+            "serie-prueba-1x01.html" -> "text/html" to page("Serie 1x01", "ts.m3u8", "", "<a href='serie-prueba-1x02.html'>Siguiente episodio</a>")
+            "serie-prueba-1x02.html" -> "text/html" to page("Serie 1x02", "ts.m3u8?capitulo=2", "")
             "vivo.html" -> "text/html" to page("Canal de prueba", "vivo.m3u8", "")
             "vivo.m3u8" -> "application/vnd.apple.mpegurl" to ("#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",NAME=\"Español\",LANGUAGE=\"es\"," +
                 "DEFAULT=YES,URI=\"vivo_subs.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=640x360,SUBTITLES=\"s\"\nvivo_video.m3u8\n").toByteArray()
@@ -274,8 +288,8 @@ class FullJourneyInstrumentedTest {
         private fun live(files: List<String>, ended: Boolean) = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n" +
             files.joinToString("") { "#EXTINF:1.0,\n$it\n" } + if (ended) "#EXT-X-ENDLIST\n" else "").toByteArray()
 
-        private fun page(title: String, video: String, track: String) =
-            ("<html><head><meta charset='utf-8'><title>$title</title></head><body><h1>$title</h1><video controls>$track</video><script>" +
+        private fun page(title: String, video: String, track: String, links: String = "") =
+            ("<html><head><meta charset='utf-8'><title>$title</title></head><body><h1>$title</h1>$links<video controls>$track</video><script>" +
                 "fetch('$video'); ${if (track.isEmpty()) "" else "fetch('subtitulos.vtt');"}</script></body></html>").toByteArray()
 
         override fun close() = server.close()

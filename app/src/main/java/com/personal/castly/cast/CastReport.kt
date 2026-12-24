@@ -109,6 +109,10 @@ class CastReport(
 
     // ── Diagnóstico ──────────────────────────────────────────────────────────
 
+    /** La culpa fue de la página (no abrió o no entregó el video), no de la tele ni del Wi-Fi de la casa. */
+    val siteFault: Boolean
+        get() = prepareError != null || (castError == null && failed && !reachedPlaying && diagnose().title.startsWith("La página"))
+
     fun diagnose(): Diagnosis {
         prepareError?.let { return prepareDiagnosis(it) }
         castError?.let {

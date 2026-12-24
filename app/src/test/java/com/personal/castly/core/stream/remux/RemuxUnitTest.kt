@@ -348,6 +348,48 @@ class RemuxUnitTest {
         }
     }
 
+    @Test
+    fun `AudioFeed vivo con segmentos de 6s no aplica shift falso cuando arranca 1 o 2 segmentos antes`() {
+        // Caso real de immergo.tv: video de 6.000s y audio alternando 5.995s / 6.016s
+        val durs = listOf(5.995, 6.016, 5.995, 5.995, 6.016, 5.995, 6.016, 5.995, 5.995, 5.995)
+        val audioSegs = durs.mapIndexed { idx, dur ->
+            HlsSegment("https://cdn/a${528 + idx}.ts", dur, 528L + idx, null, null, false)
+        }
+        val audioPl = HlsMediaPlaylist(6.0, 528L, audioSegs, endList = false, initSegmentUrl = null)
+        // Video arranca en 534 (4 segmentos = 24.0s antes del final) -> audio debe arrancar en 533 (1 seg antes), no 532
+        assertEquals(533L, AudioFeed.startSequence(audioPl, videoStartSec = 36.0, videoFromEndSec = 24.0))
+        // En modo baja latencia (video en último segmento 537 = 6.0s desde el final) -> audio arranca directo en 537
+        assertEquals(537L, AudioFeed.startSequence(audioPl, videoStartSec = 54.0, videoFromEndSec = 6.0, lowLatency = true))
+
+        // Aunque el audio arrancara 2 segmentos (12 s) antes del video en el mismo reloj, no debe inventar shift +12 s:
+        // tiene que descartar 532 y 533 y entregar el payload real de 534 con su DTS original.
+        val audTrack = EsTrack(EsKind.AUDIO, EsTrack.STREAM_AAC)
+        val aMux = TsMuxer(listOf(audTrack))
+        val baseDts = 3000L * 90_000L
+        val bySeq = mapOf(
+            532L to aMux.mux(listOf(EsSample(audTrack, baseDts - 12L * 90_000L, baseDts - 12L * 90_000L, true, ByteArray(24) { 0x11 }))),
+            533L to aMux.mux(listOf(EsSample(audTrack, baseDts - 6L * 90_000L, baseDts - 6L * 90_000L, true, ByteArray(24) { 0x22 }))),
+            534L to aMux.mux(listOf(EsSample(audTrack, baseDts, baseDts, true, ByteArray(24) { 0x33 }))),
+            535L to aMux.mux(listOf(EsSample(audTrack, baseDts + 6L * 90_000L, baseDts + 6L * 90_000L, true, ByteArray(24) { 0x44 })))
+        )
+        val feed = AudioFeed(
+            HlsStreamer.AudioTrack("https://cdn/a.m3u8", audioPl, null),
+            startSequence = 532L,
+            fetch = { s, _ -> bySeq[s.sequence] },
+            reload = { audioPl },
+            cancelled = AtomicBoolean(false),
+            stats = null
+        )
+        try {
+            val got = feed.take(baseDts, baseDts + 6L * 90_000L)
+            assertEquals(1, got.size)
+            assertEquals("Debe entregar exactamente el DTS del segmento 534 sin desplazarlo", baseDts, got.first().dts)
+            assertEquals("Debe entregar el audio real del segmento 534 (0x33), no el de 532 (0x11)", 0x33.toByte(), got.first().data.first())
+        } finally {
+            feed.close()
+        }
+    }
+
     private fun minimalAvcMoov(): ByteArray {
         val tkhdPayload = ByteArray(80).apply { putInt(this, 8, 1) }
         val tkhd = fullBox("tkhd", 0, 0, tkhdPayload)

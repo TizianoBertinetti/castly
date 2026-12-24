@@ -56,6 +56,13 @@ object CastQueue {
         _items.value.any { matches(video, it) }
     }
 
+    data class BatchAddResult(
+        val added: Int,
+        val duplicates: Int,
+        val skippedFull: Int,
+        val queueSize: Int
+    )
+
     /** @return cuántos quedan en la cola, [DUPLICATE] si ya estaba o [FULL] si alcanzó [MAX_ITEMS]. */
     fun add(video: VideoUrl): Int = synchronized(lock) {
         val current = _items.value
@@ -72,6 +79,36 @@ object CastQueue {
                 updated.size
             }
         }
+    }
+
+    /** Agrega varios videos en orden con una sola escritura a disco, omitiendo duplicados y respetando [MAX_ITEMS]. */
+    fun addAll(videos: List<VideoUrl>): BatchAddResult = synchronized(lock) {
+        if (videos.isEmpty()) {
+            return BatchAddResult(added = 0, duplicates = 0, skippedFull = 0, queueSize = _items.value.size)
+        }
+        val mutable = _items.value.toMutableList()
+        var added = 0
+        var duplicates = 0
+        var skippedFull = 0
+        for (video in videos) {
+            when {
+                mutable.any { matches(video, it) } -> duplicates++
+                mutable.size >= MAX_ITEMS -> skippedFull++
+                else -> {
+                    mutable += video.copy(
+                        headers = video.headers.filterKeys { it.lowercase() in HistoryTsv.KEPT_HEADERS }
+                    )
+                    added++
+                }
+            }
+        }
+        if (added > 0) saveLocked(mutable)
+        BatchAddResult(
+            added = added,
+            duplicates = duplicates,
+            skippedFull = skippedFull,
+            queueSize = mutable.size
+        )
     }
 
     /** Mueve el ítem en [fromIndex] a [toIndex] dentro de la cola. */
@@ -98,8 +135,7 @@ object CastQueue {
     }
 
     private fun matches(candidate: VideoUrl, existing: VideoUrl): Boolean =
-        (candidate.pageUrl != null && CastHistory.isSpecificPageUrl(candidate.pageUrl) && existing.pageUrl == candidate.pageUrl) ||
-            existing.url == candidate.url
+        CastHistory.sameVideo(candidate.pageUrl, candidate.url, existing.pageUrl, existing.url)
 
     /** Saca y devuelve el ítem coincidente de la cola; null si ya no estaba. */
     fun take(video: VideoUrl): VideoUrl? = synchronized(lock) {
@@ -155,7 +191,8 @@ object CastQueue {
             v.pageUrl.orEmpty(),
             v.sourceFrame.orEmpty(),
             HistoryTsv.encodeHeaders(v.headers),
-            subsEncoded
+            subsEncoded,
+            v.nextPage.orEmpty()
         ).joinToString("\t") { HistoryTsv.escape(it) }
     }
 
@@ -177,7 +214,8 @@ object CastQueue {
             pageUrl = f[3].ifEmpty { null },
             sourceFrame = f[4].ifEmpty { null },
             headers = HistoryTsv.decodeHeaders(f[5]),
-            subtitles = subs
+            subtitles = subs,
+            nextPage = f.getOrNull(7)?.ifEmpty { null }
         )
     }
 }

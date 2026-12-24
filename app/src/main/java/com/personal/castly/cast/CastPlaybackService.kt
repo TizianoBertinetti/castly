@@ -1,6 +1,5 @@
 package com.personal.castly.cast
 
-import com.personal.castly.R
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -20,6 +19,8 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import com.personal.castly.R
+import com.personal.castly.data.settings.AppSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -40,7 +42,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * El servidor lo apaga CastManager, no este servicio.
  *
  * La MediaSession usa un VolumeProvider remoto: mientras dura el cast, los botones físicos de
- * volumen del celular controlan el volumen del TV (pasos de 5 entre 0 y 100).
+ * volumen del celular controlan el volumen del TV (pasos de 5 entre 0 y 100), salvo que se apague
+ * [AppSettings.volumeKeysControlTv] o el sonido salga por el celular.
  */
 class CastPlaybackService : Service() {
 
@@ -100,9 +103,18 @@ class CastPlaybackService : Service() {
         }
 
         scope.launch {
+            // Cambiar quién recibe los botones de volumen se nota en el acto, sin cortar el video
+            combine(CastManager.phoneAudioState, AppSettings.volumeKeysControlTv) { _, _ -> }.collect {
+                val current = CastManager.sessionState.value
+                if (current.isCasting) updateSession(current)
+            }
+        }
+
+        scope.launch {
             CastManager.sessionState.collect { state ->
                 if (state.isCasting) {
                     sawCasting = true
+                    LastTv.touch()
                 } else if (sawCasting) {
                     pauseRelaxJob?.cancel()
                     pauseRelaxJob = null
@@ -271,7 +283,9 @@ class CastPlaybackService : Service() {
 
     private fun updateSession(state: CastSessionState) {
         val vol = state.volume
-        if (vol != null) {
+        val useRemoteVolume = vol != null && !CastManager.phoneAudioState.value.enabled &&
+            AppSettings.volumeKeysControlTv.value
+        if (useRemoteVolume) {
             if (vol != tvVolume.currentVolume) tvVolume.currentVolume = vol
             if (!remoteVolumeAttached) {
                 // Solo secuestra las teclas físicas cuando conocemos el volumen real del TV (evita saltar a 50)

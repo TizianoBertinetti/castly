@@ -1,6 +1,7 @@
 package com.personal.castly.core.stream
 
 import android.util.Log
+import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.core.sniffer.SplitStreams
 import com.personal.castly.core.stream.WebReceiverJson.bool
 import com.personal.castly.core.stream.WebReceiverJson.int
@@ -73,6 +74,8 @@ object MediaStreamServer {
         val screenMirrorHub: ScreenMirrorHub? = null,
         /** Índice de rutas y claves para proxy HLS nativo (`.m3u8` para Safari/iOS). */
         val nativeHls: HlsNativeProxy.State = HlsNativeProxy.State(),
+        /** En vivos HLS con DVR: cuántos segundos detrás del borde en vivo arranca. */
+        val liveBehindSec: Double = 0.0,
         /** Archivo que el celular convierte mientras lo manda. */
         val convertible: ConvertibleFile? = null,
         val conversion: Conversion = Conversion.NONE
@@ -83,6 +86,8 @@ object MediaStreamServer {
         val isLive: Boolean get() = kind == Kind.WEBSOCKET_TS || kind == Kind.SCREEN_MIRROR || hls?.playlist?.isLive == true
         /** Duracion total conocida (HLS VOD o archivo convertido); 0 si se desconoce. */
         val durationSec: Double get() = convertible?.durationSec ?: hls?.playlist?.takeIf { !it.isLive }?.totalDurationSec ?: 0.0
+        /** Ventana DVR retrocedible (en segundos) de un vivo HLS; 0 si no admite retroceso. */
+        val liveDvrSec: Double get() = hls?.takeIf { it.playlist.isLive }?.let { HlsStreamer.liveDvrDurationSec(it.playlist, it.lowLatency) } ?: 0.0
     }
 
     /** Headers DLNA de respuesta. Centralizados para ajustarlos con lo que capture tools/virtual_tv.py. */
@@ -210,15 +215,21 @@ object MediaStreamServer {
     fun sessionForUrl(url: String): Session? = sessionIdOf(url)?.let { sessions[it] }
 
     /** Resuelve el HLS (variante, tipo de segmento) antes de avisar al TV. Bloqueante: llamar desde IO. */
-    fun prepareHls(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
-        val prepared = hlsStreamer.prepare(sourceUrl, headers, choice)
+    fun prepareHls(
+        sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice(),
+        lowLatency: Boolean = AppSettings.lowLatencyLive.value
+    ): Session {
+        val prepared = hlsStreamer.prepare(sourceUrl, headers, choice, lowLatency)
         val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
         return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats, conversion = prepared.conversion), withWarmUp = true)
     }
 
     /** Resuelve un manifiesto MPEG-DASH (.mpd) sin DRM antes de avisar al TV. Bloqueante: llamar desde IO. */
-    fun prepareDash(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice()): Session {
-        val prepared = hlsStreamer.prepareDash(sourceUrl, headers, choice)
+    fun prepareDash(
+        sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats(), choice: StreamChoice = StreamChoice(),
+        lowLatency: Boolean = AppSettings.lowLatencyLive.value
+    ): Session {
+        val prepared = hlsStreamer.prepareDash(sourceUrl, headers, choice, lowLatency)
         val kind = if (prepared.outputsTs) Kind.HLS_TS else Kind.HLS_FMP4
         return register(Session(newId(), kind, sourceUrl, headers, prepared, stats = stats, conversion = prepared.conversion), withWarmUp = true)
     }
@@ -229,8 +240,8 @@ object MediaStreamServer {
         return register(Session(newId(), Kind.HLS_TS, split.video.url, headers, prepared, stats = stats, conversion = conversion), withWarmUp = true)
     }
 
-    /** La misma sesión con subtítulos (se sirven en /<id>/sub.srt). */
-    fun withSubtitles(session: Session, subtitles: Subtitles.Track): Session =
+    /** La misma sesión con subtítulos (se sirven en /<id>/sub.srt), o sin ellos si es null. */
+    fun withSubtitles(session: Session, subtitles: Subtitles.Track?): Session =
         session.copy(subtitles = subtitles).also { updated -> sessions.computeIfPresent(session.id) { _, _ -> updated } }
 
     fun subtitlesUrlFor(session: Session): String? =
@@ -336,10 +347,39 @@ object MediaStreamServer {
         )
     }
 
+    /**
+     * Seek DVR en un vivo HLS: recarga el playlist vigente para conocer el
+     * borde en vivo actual y arma un stream nuevo a [behindSec] segundos detrás del vivo (`0` = en vivo).
+     */
+    fun seekLiveHls(session: Session, behindSec: Double): Session {
+        val prepared = session.hls ?: return session
+        val lowLatency = AppSettings.lowLatencyLive.value
+        val freshPlaylist = hlsStreamer.refreshLivePlaylist(prepared, session.headers) ?: prepared.playlist
+        val freshAudio = hlsStreamer.refreshLiveAudioPlaylist(prepared, session.headers)
+        val freshPrepared = prepared.copy(playlist = freshPlaylist, audio = freshAudio, lowLatency = lowLatency)
+        val (_, actualBehind) = HlsStreamer.liveSequenceBehind(freshPlaylist, behindSec.coerceAtLeast(0.0), lowLatency)
+        return register(
+            session.copy(
+                id = newId(),
+                hls = freshPrepared,
+                liveBehindSec = actualBehind,
+                resumeIndex = HlsStreamer.ResumeIndex()
+            ),
+            withWarmUp = true
+        )
+    }
+
     private fun warmUpLocked(session: Session) {
         stopWarmUpLocked()
         cancelWarmUp = session.hls?.let {
-            hlsStreamer.warmUp(it, session.headers, session.segmentCache, session.startOffsetSec, session.stats)
+            hlsStreamer.warmUp(
+                it,
+                session.headers,
+                session.segmentCache,
+                session.startOffsetSec,
+                session.stats,
+                liveBehindSec = session.liveBehindSec
+            )
         }
     }
 
@@ -1041,7 +1081,7 @@ object MediaStreamServer {
         }
         hlsStreamer.streamTo(
             prepared!!, session.headers, out, cancelled, session.startOffsetSec, session.resumeIndex, effectiveFromByte,
-            session.segmentCache, connection, subtitles
+            session.segmentCache, connection, liveBehindSec = session.liveBehindSec, subtitles = subtitles
         )
         return "se mandó todo lo que había"
     }

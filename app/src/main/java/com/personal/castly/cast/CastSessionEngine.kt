@@ -1,6 +1,7 @@
 package com.personal.castly.cast
 
 import android.util.Log
+import com.personal.castly.core.resolver.PageVideoResolver
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.core.stream.MediaStreamServer
@@ -65,7 +66,8 @@ internal interface CastEnvironment {
     fun subtitlesUrlFor(session: MediaStreamServer.Session): String?
     fun setContentType(session: MediaStreamServer.Session, mimeType: String)
     fun seekHls(session: MediaStreamServer.Session, targetSec: Double): MediaStreamServer.Session
-    fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track): MediaStreamServer.Session
+    fun seekLiveHls(session: MediaStreamServer.Session, behindSec: Double): MediaStreamServer.Session = session
+    fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track?): MediaStreamServer.Session
 
     fun upstreamHeaders(video: VideoUrl): Map<String, String>
     fun prepareStream(
@@ -91,10 +93,16 @@ internal interface CastEnvironment {
     fun rememberTv(locationUrl: String)
     /** Guarda lo elegido: la calidad para esa TV, el idioma de audio y todo junto para la serie del video. */
     fun rememberChoice(device: DiscoveredDevice, video: VideoUrl?, choice: StreamChoice)
+    /** Si la página de [video] andaba y viene fallando seguido, qué decirle al usuario; null si no. */
+    fun siteWarning(video: VideoUrl): String? = null
+    /** El enlace de [video] no anda: vuelve a abrir su página y busca el video de nuevo. null si no se pudo. */
+    suspend fun reopenPage(video: VideoUrl): VideoUrl? = null
     fun resumeAtFor(video: VideoUrl): Long?
     fun recordHistory(video: VideoUrl, title: String, deviceName: String, resetProgress: Boolean)
     fun updateHistoryProgress(pageUrl: String?, streamUrl: String, positionMs: Long, durationMs: Long)
     fun nextFromQueue(): VideoUrl?
+    /** Ajuste "Siguiente episodio automático" (el botón Siguiente anda igual aunque esté apagado). */
+    fun autoNextEpisode(): Boolean = true
     fun takeFromQueue(video: VideoUrl): VideoUrl?
     fun prependToQueue(video: VideoUrl)
 
@@ -193,11 +201,14 @@ internal class CastSessionEngine(
     @Volatile private var bytesAtLastPoll = 0L
     /** Ya se le mandó el video una segunda vez porque no arrancó: no se insiste más. */
     @Volatile private var resent = false
+    /** Hay un cambio de calidad o audio esperando: un cambio de subtítulos encima no puede reusar el stream. */
+    @Volatile private var pendingRestream = false
     @Volatile private var seekInProgress = false
     /** Cada salto / re-stream toma un token: un finally viejo nunca pisa un seek/recovery más nuevo. */
     private val seekToken = AtomicInteger()
     /** Destino del salto que espera a que el usuario deje de tocar ±10s. */
     @Volatile private var pendingSeekTarget: Long? = null
+    @Volatile private var pendingLiveBehindTarget: Long? = null
     @Volatile private var currentTitle = DEFAULT_TITLE
     /** El video que se está mandando y con qué calidad/audio (para cambiarlos o bajar la calidad). */
     @Volatile private var currentVideo: VideoUrl? = null
@@ -393,6 +404,8 @@ internal class CastSessionEngine(
 
     fun currentCastVideo(): VideoUrl? = currentVideo
 
+    fun currentDevice(): DiscoveredDevice? = currentDevice
+
     fun retryLastCast() {
         val retry = lastFailedCast ?: return
         lastFailedCast = null
@@ -407,6 +420,7 @@ internal class CastSessionEngine(
         choice: StreamChoice? = null
     ) {
         synchronized(stateLock) {
+            if (currentDevice != null) saveProgress()
             clearPreviousCastLocked()
             castJob?.cancel()
             val gen = generation.incrementAndGet()
@@ -428,7 +442,15 @@ internal class CastSessionEngine(
         }
     }
 
-    fun playNext() = switchQueueCast { env.nextFromQueue() }
+    /** El próximo de la cola; si está vacía, el próximo capítulo de la serie. */
+    fun playNext() = switchQueueCast { env.nextFromQueue() ?: currentVideo?.nextEpisode() }
+
+    /** La página terminó de mostrar sus links después de mandar el video: ahora se sabe cuál sigue. */
+    fun onNextEpisodeFound(pageUrl: String, nextPage: String) = synchronized(stateLock) {
+        val video = currentVideo?.takeIf { it.pageUrl == pageUrl && it.nextPage == null } ?: return
+        currentVideo = video.copy(nextPage = nextPage)
+        _sessionState.update { it.copy(hasNextEpisode = it.isCasting) }
+    }
 
     fun playFromQueue(video: VideoUrl) = switchQueueCast { env.takeFromQueue(video) }
 
@@ -505,7 +527,8 @@ internal class CastSessionEngine(
             _sessionState.update {
                 it.copy(
                     isBuffering = true,
-                    videoTitle = n.title ?: DEFAULT_TITLE,
+                    videoTitle = titleOf(n),
+                    hasNextEpisode = false,
                     sleepAfterCurrent = false,
                     previousVideoTitle = activePrevious?.title,
                     previousVideoPositionMs = activePrevious?.positionMs ?: 0L,
@@ -544,7 +567,8 @@ internal class CastSessionEngine(
                         choice = choice,
                         startMs = startAtMs,
                         expectedGen = gen,
-                        preservePrevious = preservePrevious
+                        preservePrevious = preservePrevious,
+                        mayReopen = !target.isPendingPage
                     )
                 } else {
                     synchronized(stateLock) {
@@ -572,8 +596,13 @@ internal class CastSessionEngine(
         choice: StreamChoice? = null,
         startMs: Long? = null,
         expectedGen: Int? = null,
-        preservePrevious: Boolean = false
-    ) = withContext(config.ioDispatcher) {
+        preservePrevious: Boolean = false,
+        /**
+         * Si el enlace venció, se vuelve a abrir la página: lo que viene del historial o la cola, y lo de
+         * VK y parecidos, que también vence en una pestaña que quedó abierta.
+         */
+        mayReopen: Boolean = PageVideoResolver.siteOf(video.pageUrl) != null
+    ): Unit = withContext(config.ioDispatcher) {
         Log.i(TAG, "Casteando [${video.type.name}] a '${device.friendlyName}': ${video.url}")
         lateinit var report: CastReport
         lateinit var title: String
@@ -585,6 +614,9 @@ internal class CastSessionEngine(
             } else {
                 generation.incrementAndGet()
             }
+            pendingRestream = false
+            // Lo que se estaba viendo queda en el historial donde iba, no donde se guardó por última vez
+            if (currentDevice != null) saveProgress()
             if (!preservePrevious) clearPreviousCastLocked()
             val activePrevious = if (preservePrevious) {
                 previousCast?.takeIf { env.nowMs() < it.expiresAtMs }
@@ -633,7 +665,8 @@ internal class CastSessionEngine(
                 previousVideoTitle = activePrevious?.title,
                 previousVideoPositionMs = activePrevious?.positionMs ?: 0L,
                 previousVideoExpiresAtMs = activePrevious?.expiresAtMs,
-                isWebReceiver = WebReceiverController.isWebReceiver(device)
+                isWebReceiver = WebReceiverController.isWebReceiver(device),
+                hasNextEpisode = video.nextPage != null
             )
             g
         }
@@ -642,6 +675,7 @@ internal class CastSessionEngine(
         env.ensureStreamServer(::onPhoneNetworkDrop, ::onPageRelay)
         env.cancelActiveStreams()
 
+        var expired: String? = null
         commandMutex.withLock {
             if (!isCurrent(gen)) return@withLock
             val headers = env.upstreamHeaders(video)
@@ -651,6 +685,10 @@ internal class CastSessionEngine(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "No se pudo preparar el stream: ${e.message}")
+                if (mayReopen && video.pageUrl != null) {
+                    expired = e.message ?: e.javaClass.simpleName
+                    return@withLock
+                }
                 report.prepareFailed(e.message ?: e.javaClass.simpleName)
                 fail(gen, device, "No se pudo abrir el video: ${e.message}")
                 return@withLock
@@ -677,6 +715,7 @@ internal class CastSessionEngine(
                 return@withLock
             }
             val stream = if (subtitles != null) env.withSubtitles(positioned, subtitles) else positioned
+            warnMissingSubtitles(effectiveChoice, subtitles)
             report.step(
                 subtitles?.let { "Subtítulos para el TV: ${if (it.live != null) "en vivo" else "${it.cues.size} líneas"} (${it.language ?: "sin idioma"}) de ${it.source.substringBefore('?')}" }
                     ?: "Sin subtítulos para el TV"
@@ -686,6 +725,9 @@ internal class CastSessionEngine(
                 it.copy(
                     durationMs = (prepared.durationSec * 1000).toLong(),
                     canSeek = !prepared.isLive,
+                    isLive = prepared.isLive,
+                    liveDvrMs = (prepared.liveDvrSec * 1000).toLong(),
+                    liveBehindMs = (stream.liveBehindSec * 1000).toLong(),
                     quality = quality,
                     positionMs = resumeAt ?: 0L,
                     resumedFromMs = resumeAt?.takeIf { startMs == null }
@@ -717,6 +759,26 @@ internal class CastSessionEngine(
                 }
             }
         }
+        // Fuera del candado: abrir la página tarda y mientras tanto se tiene que poder detener
+        expired?.let { reason ->
+            report.step("El enlace guardado no abrió ($reason): se vuelve a abrir la página")
+            env.showMessage("El enlace guardado venció: buscando el video de nuevo…")
+            val again = env.reopenPage(video)
+            if (!isCurrent(gen)) return@let
+            if (again == null) {
+                report.prepareFailed(reason)
+                fail(gen, device, "No se pudo abrir el video: $reason")
+            } else {
+                castToInternal(device, again, choice, startMs, expectedGen = gen, preservePrevious = preservePrevious, mayReopen = false)
+            }
+        }
+    }
+
+    /** Sin esto, los subtítulos elegidos a mano que no cargaban simplemente no aparecían. */
+    private fun warnMissingSubtitles(choice: StreamChoice, track: Subtitles.Track?) {
+        if (track == null && choice.subtitles != false && choice.subtitleUrl != null) {
+            env.showMessage("No se pudieron cargar los subtítulos elegidos: el video va sin ellos.")
+        }
     }
 
     private fun isCurrent(gen: Int) = generation.get() == gen
@@ -734,9 +796,13 @@ internal class CastSessionEngine(
         val device = currentDevice ?: return
         if (choice == currentChoice && !(choice.maxHeight == null && autoCapHeight != null)) return
         env.rememberChoice(device, currentVideo, choice)
+        val previous = currentChoice
         currentChoice = choice
         _choice.value = choice
-        autoCapHeight = null
+        // Con el celular convirtiendo o dibujando los subtítulos, cambiarlos cambia el video: hay que armarlo de nuevo
+        val onlySubtitles = choice != previous && choice.maxHeight == previous.maxHeight && choice.audioKey == previous.audioKey &&
+            choice.conversion == previous.conversion && !choice.conversion.isActive
+        if (!onlySubtitles) autoCapHeight = null
         val subDesc = when {
             choice.subtitles == false -> "no"
             !choice.subtitleUrl.isNullOrBlank() -> "${choice.subtitleLabel ?: choice.subtitleUrl}"
@@ -747,7 +813,11 @@ internal class CastSessionEngine(
         env.activeReport()?.step(
             "Se cambió a: calidad ${choice.maxHeight?.let { "${it}p" } ?: "automática"}, audio ${choice.audioKey ?: "automático"}, subtítulos $subDesc$offsetDesc"
         )
-        restreamWithChoice(device, generation.get(), debounceMs = config.choiceDebounceMs)
+        restreamWithChoice(
+            device, generation.get(), debounceMs = config.choiceDebounceMs,
+            // Si en la espera ya había un cambio de calidad o audio, hay que armar el stream igual
+            reuseStream = onlySubtitles && !pendingRestream
+        )
     }
 
     private fun onStalling(device: DiscoveredDevice, gen: Int) {
@@ -764,8 +834,10 @@ internal class CastSessionEngine(
         restreamWithChoice(device, gen)
     }
 
-    private fun restreamWithChoice(device: DiscoveredDevice, gen: Int, debounceMs: Long = 0L) {
+    /** @param reuseStream solo cambiaron los subtítulos: sirve el mismo video, sin volver a pedirlo. */
+    private fun restreamWithChoice(device: DiscoveredDevice, gen: Int, debounceMs: Long = 0L, reuseStream: Boolean = false) {
         val video = currentVideo ?: return
+        if (!reuseStream) pendingRestream = true
         val position = _sessionState.value.positionMs
         synchronized(seekLock) {
             cancelPendingSeek()
@@ -782,8 +854,10 @@ internal class CastSessionEngine(
                         val report = env.activeReport() ?: return@withLock
                         env.cancelActiveStreams()
                         val headers = env.upstreamHeaders(video)
+                        val current = currentStream?.takeIf { reuseStream && !it.isLive }
                         val (prepared, quality) = try {
-                            env.prepareStream(video, headers, currentChoice, autoCapHeight, report)
+                            if (current != null) env.withSubtitles(current, null) to _sessionState.value.quality
+                            else env.prepareStream(video, headers, currentChoice, autoCapHeight, report)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -797,6 +871,7 @@ internal class CastSessionEngine(
                             prepared
                         }
                         if (isCurrent(gen) && seekToken.get() == nextToken) {
+                            pendingRestream = false
                             currentStream = positioned
                             _sessionState.update { it.copy(quality = quality) }
                         }
@@ -805,6 +880,7 @@ internal class CastSessionEngine(
                         }
                         val stream = if (subtitles != null) env.withSubtitles(positioned, subtitles) else positioned
                         if (!isCurrent(gen) || seekToken.get() != nextToken) return@withLock
+                        warnMissingSubtitles(currentChoice, subtitles)
                         currentStream = stream
                         _sessionState.update { it.copy(quality = quality, positionMs = position) }
                         val result = sendStreamToTv(device, stream)
@@ -825,6 +901,9 @@ internal class CastSessionEngine(
             }
         }
     }
+
+    private fun titleOf(next: VideoUrl): String =
+        next.title ?: if (next.isPendingPage) "Próximo episodio…" else DEFAULT_TITLE
 
     private fun saveProgress(state: CastSessionState = _sessionState.value) {
         val video = currentVideo ?: return
@@ -858,13 +937,20 @@ internal class CastSessionEngine(
             env.showMessage("Temporizador cumplido: se detuvo al terminar el video")
             return
         }
-        val next = if (endedNaturally) env.nextFromQueue() else null
+        val next = if (endedNaturally) {
+            env.nextFromQueue() ?: currentVideo?.nextEpisode()?.takeIf { env.autoNextEpisode() }
+        } else {
+            null
+        }
         if (next != null) {
             stopPolling()
             cancelPendingSeek()
-            env.activeReport()?.let { env.closeReport(it, "terminó; sigue el próximo de la cola") }
-            env.showMessage("Sigue: ${next.title ?: "el próximo de la cola"}")
-            _sessionState.update { it.copy(isBuffering = true, videoTitle = next.title ?: DEFAULT_TITLE, sleepAfterCurrent = false) }
+            val what = if (next.isPendingPage) "el próximo episodio" else "el próximo de la cola"
+            env.activeReport()?.let { env.closeReport(it, "terminó; sigue $what") }
+            env.showMessage(if (next.isPendingPage) "Buscando el próximo episodio…" else "Sigue: ${next.title ?: what}")
+            _sessionState.update {
+                it.copy(isBuffering = true, videoTitle = titleOf(next), sleepAfterCurrent = false, hasNextEpisode = false)
+            }
             synchronized(stateLock) {
                 if (!isCurrent(nextGen)) return@synchronized
                 sleepAfterCurrent = false
@@ -892,7 +978,7 @@ internal class CastSessionEngine(
             val retryTarget = retryCandidate?.let { Triple(device, it, currentChoice) }
             lastFailedCast = retryTarget
             val diagnosis = report.diagnose()
-            _failure.value = CastFailure(diagnosis.title, diagnosis.advice, text, canRetry = retryTarget != null)
+            _failure.value = CastFailure(diagnosis.title, listOfNotNull(diagnosis.advice, retryCandidate?.let(env::siteWarning)).joinToString("\n\n"), text, canRetry = retryTarget != null)
         } else {
             lastFailedCast = null
             env.showMessage(message)
@@ -1335,13 +1421,88 @@ internal class CastSessionEngine(
             seekJob?.cancel()
             seekJob = null
             pendingSeekTarget = null
+            pendingLiveBehindTarget = null
             seekInProgress = false
         }
     }
 
+    /** Vuelve al borde en vivo en una transmisión con DVR. */
+    fun goLive() {
+        seekLiveBehind(0L, debounceMs = 0L)
+    }
+
+    /**
+     * Retrocede o adelanta dentro de la ventana DVR de un vivo HLS (`behindMs = 0` = en vivo).
+     * Rearma el stream desde el segmento correspondiente y se lo vuelve a enviar al TV.
+     */
+    fun seekLiveBehind(behindMs: Long, debounceMs: Long = 0L) {
+        val device = currentDevice ?: return
+        val state = _sessionState.value
+        val stream = currentStream ?: return
+        if (!state.isLive || stream.hls == null) return
+        if (behindMs > 0L && state.liveDvrMs <= 0L) return
+        val gen = generation.get()
+        val target = if (behindMs <= 0L) 0L else behindMs.coerceIn(0L, state.liveDvrMs)
+        Log.d(TAG, "Seek DVR en vivo solicitado a -${target} ms del borde en vivo")
+
+        synchronized(seekLock) {
+            if (!isCurrent(gen) || currentDevice !== device || currentStream == null) return
+            pendingLiveBehindTarget = target
+            seekInProgress = true
+            _sessionState.update {
+                if (debounceMs > 0) it.copy(liveBehindMs = target)
+                else it.copy(liveBehindMs = target, isBuffering = true)
+            }
+
+            val token = seekToken.incrementAndGet()
+            seekJob?.cancel()
+            seekJob = scope.launch {
+                try {
+                    if (debounceMs > 0) delay(debounceMs)
+                    if (!isCurrent(gen) || seekToken.get() != token) return@launch
+                    _sessionState.update { it.copy(isBuffering = true) }
+                    commandMutex.withLock {
+                        if (!isCurrent(gen) || seekToken.get() != token) return@withLock
+                        synchronized(seekLock) {
+                            if (seekToken.get() == token) pendingLiveBehindTarget = null
+                        }
+                        val stream = currentStream ?: return@withLock
+                        if (!isCurrent(gen)) return@withLock
+                        env.cancelActiveStreams()
+                        val next = env.seekLiveHls(stream, target / 1000.0)
+                        if (!isCurrent(gen)) return@withLock
+                        currentStream = next
+                        _sessionState.update {
+                            it.copy(
+                                liveDvrMs = (next.liveDvrSec * 1000).toLong().coerceAtLeast(it.liveDvrMs),
+                                liveBehindMs = (next.liveBehindSec * 1000).toLong()
+                            )
+                        }
+                        val result = sendStreamToTv(device, next)
+                        if (result is DlnaController.CastResult.Failed) fail(gen, device, result.message)
+                    }
+                } finally {
+                    synchronized(seekLock) {
+                        if (seekToken.get() == token) {
+                            pendingLiveBehindTarget = null
+                            seekInProgress = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun skip(deltaMs: Long) {
+        val state = _sessionState.value
+        if (state.isLive && state.liveDvrMs > 0L) {
+            // En vivo DVR: deltaMs negativo retrocede (aumenta liveBehindMs); positivo acerca al vivo
+            val base = synchronized(seekLock) { pendingLiveBehindTarget } ?: state.liveBehindMs
+            seekLiveBehind((base - deltaMs).coerceIn(0L, state.liveDvrMs), debounceMs = config.seekDebounceMs)
+            return
+        }
         // Acumula sobre el salto pendiente: tres toques de +10s = +30s
-        val base = synchronized(seekLock) { pendingSeekTarget } ?: _sessionState.value.positionMs
+        val base = synchronized(seekLock) { pendingSeekTarget } ?: state.positionMs
         seekTo(base + deltaMs, debounceMs = config.seekDebounceMs)
     }
 
