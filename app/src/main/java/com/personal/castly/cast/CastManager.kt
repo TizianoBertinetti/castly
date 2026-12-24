@@ -292,8 +292,8 @@ object CastManager {
         engine.startScreenMirror(device, "Pantalla del teléfono", config.maxHeight) { onSystemStop ->
             CastPlaybackService.prepareMediaProjectionStart()
             try {
-                context.startForegroundService(
-                    Intent(context, CastPlaybackService::class.java)
+                CastPlaybackService.start(
+                    context, Intent(context, CastPlaybackService::class.java)
                         .putExtra(CastPlaybackService.EXTRA_MEDIA_PROJECTION, true)
                 )
             } catch (e: Exception) {
@@ -628,7 +628,7 @@ object CastManager {
             MediaStreamServer.onPageRelay = onPageRelay
             // El servicio mantiene vivo el proceso con la pantalla apagada y muestra los controles.
             try {
-                context.startForegroundService(Intent(context, CastPlaybackService::class.java))
+                CastPlaybackService.start(context, Intent(context, CastPlaybackService::class.java))
             } catch (e: Exception) {
                 Log.w(TAG, "No se pudo iniciar el foreground service: ${e.message}")
             }
@@ -700,7 +700,7 @@ object CastManager {
         override fun prependToQueue(video: VideoUrl) = CastQueue.prepend(video)
 
         override fun stopPlaybackService() {
-            appContext?.let { it.stopService(Intent(it, CastPlaybackService::class.java)) }
+            appContext?.let { CastPlaybackService.stop(it) }
         }
 
         override fun showMessage(message: String) = this@CastManager.showMessage(message)

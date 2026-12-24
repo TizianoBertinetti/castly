@@ -161,6 +161,10 @@ class CastPlaybackService : Service() {
                 includeMediaProjection = mediaProjectionActive && CastManager.sessionState.value.isScreenMirroring
             )
         }
+        if (intent?.action == null && started() && !CastManager.sessionState.value.isCasting) {
+            stopSelfCleanly()
+            return START_NOT_STICKY
+        }
         // Botones de la notificación en Android < 13 (desde 13 el sistema usa la MediaSession)
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
@@ -433,6 +437,37 @@ class CastPlaybackService : Service() {
 
         suspend fun awaitMediaProjectionReady(timeoutMs: Long = 5_000L): Boolean =
             withTimeoutOrNull(timeoutMs) { projectionReady.await() } == true
+
+        /** Arranques pedidos que Android todavía no entregó, y si mientras tanto se pidió cortar. */
+        private var pendingStarts = 0
+        private var stopRequested = false
+
+        fun start(context: Context, intent: Intent) {
+            synchronized(this) { pendingStarts++; stopRequested = false }
+            try {
+                context.startForegroundService(intent)
+            } catch (e: RuntimeException) {
+                synchronized(this) { pendingStarts-- }
+                throw e
+            }
+        }
+
+        /**
+         * Frenarlo antes de que alcance a mostrar su notificación hace que Android cierre la app
+         * (ForegroundServiceDidNotStartInTime): en ese caso se cierra solo apenas arranca.
+         */
+        fun stop(context: Context) {
+            synchronized(this) {
+                if (pendingStarts > 0) { stopRequested = true; return }
+            }
+            context.stopService(Intent(context, CastPlaybackService::class.java))
+        }
+
+        /** Se entregó un arranque; true si era el último y ya se había pedido cortar. */
+        private fun started(): Boolean = synchronized(this) {
+            if (pendingStarts > 0) pendingStarts--
+            (pendingStarts == 0 && stopRequested).also { if (it) stopRequested = false }
+        }
 
         /** Lo que sube o baja cada toque de la tecla de volumen. */
         private const val VOLUME_STEP = 5
