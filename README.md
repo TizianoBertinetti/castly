@@ -6,17 +6,22 @@
 
 Un navegador para Android que detecta los videos de las páginas web y los manda a un televisor de la misma red, por DLNA/UPnP o Chromecast.
 
-Abrís una página (o compartís un enlace desde otra app), le das play al video y Castly lo envía a la tele sin instalar nada en ella: tiene que entender DLNA o ser un Chromecast. También puede mandarlo a un navegador de tu red (receptor web, con QR o PIN), espejar la pantalla del celular y enviar videos guardados en el teléfono. El celular queda en el medio: baja el video con la identidad del navegador, lo reempaqueta sin recodificarlo y lo sirve por HTTP en la red local mientras controlás la reproducción desde la app, la notificación o los botones de volumen.
+Abrís una página (o compartís un enlace desde otra app), le das play al video y Castly lo envía a la tele sin instalar nada en ella: tiene que entender DLNA o ser un Chromecast. También puede mandarlo a un navegador de tu red (receptor web, con QR o PIN), espejar la pantalla del celular y enviar videos guardados en el teléfono. El celular queda en el medio: baja el video con la identidad del navegador, lo reempaqueta (sin recodificarlo, salvo que se lo pidas) y lo sirve por HTTP en la red local mientras controlás la reproducción desde la app, la notificación o los botones de volumen.
 
 ## Qué hace
 
 - Navegador con hasta 6 pestañas que detecta HLS (TS o fMP4, con AES-128), MPEG-DASH sin DRM, MP4 y MPEG-TS por WebSocket, y bloquea publicidad por dominio.
 - Resuelve por HTTP los videos de VK, Dailymotion y Vimeo, también al compartir un enlace desde otra app.
 - Envía a televisores DLNA/UPnP, a Chromecast y a un navegador cualquiera de la red (receptor web por QR o PIN).
-- Deja elegir la calidad, el audio y los subtítulos que trae cada video, con preferencia por el español.
+- Deja elegir la calidad, el audio y los subtítulos que trae cada video, con preferencia por el español, y lo recuerda para el próximo capítulo de la serie.
+- Si una tele DLNA no muestra los subtítulos, el celular los dibuja sobre la imagen; así también se ven los de una transmisión en vivo.
+- Si una tele DLNA no entiende el video, el celular lo convierte: solo el sonido (a AAC) o también la imagen (a H.264). Se elige por tele y viene apagado.
+- Busca subtítulos en [OpenSubtitles.com](https://www.opensubtitles.com).
 - Manda videos del teléfono (con subtítulos `.srt`, `.vtt`, `.ass` o `.ttml`) y listas IPTV `.m3u` propias.
 - Espeja la pantalla del celular (720p o 540p, con audio interno opcional en Android 10 o superior).
-- Control remoto en la app y en la notificación, cola, historial para retomar, favoritos y temporizador de apagado.
+- Control remoto en la app, la notificación, un widget y los ajustes rápidos; cola, historial para retomar, favoritos y temporizador de apagado.
+- Copia de seguridad en un archivo con tus sitios, el historial y las listas de canales.
+- Se adapta a tablets: el control remoto queda fijo al lado de la página.
 - Si un envío falla, arma un informe con tiempos de red, del origen y del televisor para ver dónde está el problema.
 
 ## Requisitos
@@ -67,7 +72,8 @@ flowchart LR
 Decisiones técnicas, con su porqué y su costo:
 
 - **Todo pasa por el celular.** Evita los problemas de headers, cookies, HTTPS y formatos. Costo: el teléfono tiene que seguir encendido y en la red, y gasta batería y Wi-Fi.
-- **Remux propio a MPEG-TS, sin recodificar.** HLS y DASH se convierten en un MPEG-TS continuo porque el Philips rechaza el `.m3u8`, y no se toca la calidad. Costo: hay que mantener los demuxers y el muxer, un salto en HLS rearma el stream y AV1 o VP9 dependen de lo que soporte el televisor.
+- **Remux propio a MPEG-TS, sin recodificar por defecto.** HLS y DASH se convierten en un MPEG-TS continuo porque el Philips rechaza el `.m3u8`, y no se toca la calidad. Costo: hay que mantener los demuxers y el muxer, y un salto en HLS rearma el stream.
+- **Conversión con los códecs del propio celular** (`MediaCodec` y OpenGL), sin sumar ffmpeg. La app sigue pesando poco y usa el hardware. Costo: gasta más batería, y qué se puede convertir depende de lo que decodifique cada celular.
 - **Servidor HTTP sobre `ServerSocket` en el puerto 46000** (uno libre si está ocupado), en lugar de Ktor: Ktor agrega `chunked` solo y eso rompe televisores viejos. Costo: un HTTP mínimo escrito a mano, con sus propios tests. El servidor solo sirve el video a la IP del televisor elegido y al propio celular.
 - **Cast V2 implementado a mano.** La app no depende de Google Play Services. Costo: el protocolo (Protobuf y JSON) es propio y hay que mantenerlo; además el TLS no verifica la identidad del equipo, solo que la IP sea local.
 - **Receptor web con long-poll** sobre el mismo servidor HTTP, sin recursos de internet. Costo: un hilo ocupado por cada navegador que espera.
@@ -81,12 +87,16 @@ git clone https://github.com/TizianoBertinetti/castly.git
 cd castly
 ./gradlew :app:assembleDebug                         # APK en app/build/outputs/apk/debug/
 ./gradlew :app:installDebug                          # instalar en un dispositivo conectado
-./gradlew :app:testDebugUnitTest                     # tests JVM (425 @Test)
+./gradlew :app:testDebugUnitTest                     # tests JVM (492 @Test)
 ./gradlew lintDebug
 python -m unittest discover -s tools/tests -t . -v   # tests de las herramientas (105)
 ```
 
-La build de desarrollo lleva el sufijo `.debug` y se instala al lado de la de release. Los 3 tests instrumentados de `app/src/androidTest/` necesitan emulador o celular. Algunos tests opcionales contra equipos reales se activan con `CASTLY_RENDERER` y `CASTLY_VIRTUAL_TV`; sin televisor a mano, `python tools/virtual_tv.py --no-vlc` simula uno y registra lo que recibe.
+La build de desarrollo lleva el sufijo `.debug` y se instala al lado de la de release. Los 16 tests instrumentados de `app/src/androidTest/` necesitan un emulador: `python tools/prueba_completa.py` los corre todos, incluido el recorrido entero desde la página hasta una tele simulada.
+
+El buscador de subtítulos necesita una clave de aplicación de OpenSubtitles.com, en `CASTLY_OPENSUBTITLES_KEY` o como `opensubtitles.key` en `local.properties`. Sin ella la app compila igual y no lo muestra.
+
+Algunos tests opcionales contra equipos reales se activan con `CASTLY_RENDERER` y `CASTLY_VIRTUAL_TV`; sin televisor a mano, `python tools/virtual_tv.py --no-vlc` simula uno y registra lo que recibe.
 
 Para armar un paquete de release:
 
@@ -105,11 +115,11 @@ Stack: Kotlin 2.1.0, Jetpack Compose con Material 3 (BOM 2025.04.01), Room 2.7.1
 - **YouTube no**: Castly no manda videos de YouTube (por sus términos de uso).
 - **Contenido con DRM no** (Netflix, Disney+, Prime Video y similares; Widevine, CENC, SAMPLE-AES): se rechaza.
 - No todas las páginas funcionan: algunas usan reproductores que no se pueden detectar o atan el video a la sesión. Los resolvers de VK, Dailymotion y Vimeo dependen de respuestas que pueden cambiar sin aviso.
-- **No hay transcodificación**: el televisor tiene que entender los códecs. Lo que viene en AV1 o VP9 muchos televisores no lo reproducen.
-- Los videos del teléfono se mandan tal cual están (MP4, MKV, WebM, TS, MOV, AVI): que se vean depende del televisor.
+- **La conversión y los subtítulos sobre la imagen son solo para teles DLNA.** Con Chromecast y el receptor web el equipo tiene que entender los códecs. Todavía no se probaron en un televisor real, solo en un emulador con una tele simulada.
+- Si no se elige convertir, los videos se mandan tal cual están: que se vean depende del televisor.
 - Una sola sesión a la vez: no se puede mandar a dos televisores.
 - Chromecast no recibe el espejo de pantalla ni los streams por WebSocket. En los videos por WebSocket hay que dejar abierta la página de origen.
-- No todos los televisores muestran los subtítulos. Los de una transmisión en vivo no se mandan y los `.ass` pierden sus estilos.
+- No todos los televisores muestran los subtítulos. Los de una transmisión en vivo solo se ven si los dibuja el celular, y los `.ass` pierden sus estilos.
 - Algunos celulares cortan el envío al apagar la pantalla: Ajustes › «Batería en segundo plano» › «Sin restricciones».
 
 ### Televisores y receptores probados
@@ -126,7 +136,7 @@ Si la probás en otro equipo, contá cómo te fue (abajo).
 
 ## Datos y privacidad
 
-No hay cuentas, analíticas ni servidores del autor. El historial, los favoritos y las listas se guardan en el celular (solo los favoritos pueden entrar en la copia de seguridad de Android). La app se conecta a las páginas que visitás, baja la lista de bloqueo de publicidad y, una vez por día, consulta en GitHub si hay una versión nueva sin enviar la versión instalada. El receptor web y el servidor del video usan HTTP sin cifrar dentro de tu red: quien pueda capturar ese tráfico ve el video. El detalle completo está en la [Política de privacidad](POLITICA_DE_PRIVACIDAD.md).
+No hay cuentas, analíticas ni servidores del autor. El historial, los favoritos y las listas se guardan en el celular (solo los favoritos pueden entrar en la copia de seguridad de Android). La app se conecta a las páginas que visitás, baja la lista de bloqueo de publicidad y, una vez por día, consulta en GitHub si hay una versión nueva sin enviar la versión instalada. Si buscás subtítulos, le manda a OpenSubtitles.com el nombre que escribiste. El receptor web y el servidor del video usan HTTP sin cifrar dentro de tu red: quien pueda capturar ese tráfico ve el video. El detalle completo está en la [Política de privacidad](POLITICA_DE_PRIVACIDAD.md).
 
 ## Reportar un problema
 
