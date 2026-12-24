@@ -51,6 +51,14 @@ if (signingProps == null) {
     logger.lifecycle("Castly: sin datos de firma, el APK release sale SIN FIRMAR (no se puede instalar).")
 }
 
+/**
+ * Clave de la API de OpenSubtitles.com para esta aplicación: CASTLY_OPENSUBTITLES_KEY o
+ * opensubtitles.key en local.properties. Si falta, la app compila igual y no ofrece el buscador.
+ */
+val openSubtitlesKey: String = System.getenv("CASTLY_OPENSUBTITLES_KEY")?.takeIf { it.isNotBlank() }
+    ?: rootProject.file("local.properties").takeIf { it.exists() }
+        ?.let { f -> Properties().apply { f.inputStream().use { load(it) } }.getProperty("opensubtitles.key") }.orEmpty()
+
 /** LICENSE, NOTICE y licenses/ de la raíz viajan dentro del APK (assets/licencias/) sin copias en el repo. */
 abstract class CopyLicensesTask : DefaultTask() {
     @get:InputFiles
@@ -98,6 +106,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BUILD_ID", "\"$buildId\"")
+        buildConfigField("String", "OPENSUBTITLES_KEY", "\"$openSubtitlesKey\"")
 
         // Necesario para Room con KSP
         ksp {
@@ -212,6 +221,7 @@ dependencies {
 
     // Tests
     testImplementation(libs.junit)
+    testImplementation(libs.json)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.androidx.test.ext.junit)

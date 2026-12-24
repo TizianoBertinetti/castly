@@ -11,7 +11,7 @@ import java.util.concurrent.TimeoutException
 /**
  * Baja unos subtítulos y los pasa a cues, vengan como vengan: un archivo suelto (.vtt, .srt, .ass,
  * .ttml), un playlist HLS de pedazos o una pista de un manifiesto DASH ([DashManifest.SUBTITLE_FRAGMENT]).
- * Solo VOD: en un vivo los subtítulos se siguen publicando y el TV baja el .srt una sola vez.
+ * Solo VOD: los de una transmisión en vivo los sigue [LiveSubtitles].
  */
 internal class SubtitleLoader(private val upstream: UpstreamClient) {
 
@@ -113,6 +113,18 @@ internal class SubtitleLoader(private val upstream: UpstreamClient) {
         }
         val text = Subtitles.decodeBytes(bytes)
         return Piece(Subtitles.parse(text), Subtitles.timestampMapMs(text))
+    }
+
+    /** Un pedazo de una transmisión en vivo, con los tiempos en el reloj del video. */
+    fun liveCues(
+        segment: HlsSegment,
+        headers: Map<String, String>,
+        keys: ConcurrentHashMap<String, ByteArray>,
+        inits: ConcurrentHashMap<HlsInitMap, Mp4Subtitles>
+    ): List<Subtitles.Cue> {
+        val piece = readPiece(segment, headers, keys, inits) ?: return emptyList()
+        val shift = piece.clockMs ?: return piece.cues
+        return piece.cues.map { it.copy(startMs = it.startMs + shift, endMs = it.endMs + shift) }
     }
 
     private fun fetch(url: String, headers: Map<String, String>, range: LongRange?): ByteArray =

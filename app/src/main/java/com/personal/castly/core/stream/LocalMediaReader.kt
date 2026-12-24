@@ -31,8 +31,20 @@ object LocalMediaReader {
 
     /** Lee y parsea un archivo `.srt` o `.vtt` local hasta [MAX_LOCAL_SUBTITLE_BYTES]; null si no es válido. */
     fun readSubtitleCues(context: Context, uriString: String): List<Subtitles.Cue>? {
-        val text = readTextBounded(context, uriString, MAX_LOCAL_SUBTITLE_BYTES, "el subtítulo local") ?: return null
+        val text = readDownloadedSubtitle(context, uriString)
+            ?: readTextBounded(context, uriString, MAX_LOCAL_SUBTITLE_BYTES, "el subtítulo local") ?: return null
         return Subtitles.parse(text).takeIf { it.isNotEmpty() }
+    }
+
+    /** Donde quedan los subtítulos que se bajan del buscador. */
+    fun subtitleFolder(context: Context) = File(context.filesDir, "subtitulos")
+
+    /** Un `file://` solo vale si es uno de los que bajó el buscador: el resto de los archivos propios no se lee. */
+    private fun readDownloadedSubtitle(context: Context, uriString: String): String? {
+        val path = runCatching { uriString.toUri() }.getOrNull()?.takeIf { it.scheme.equals("file", ignoreCase = true) }?.path ?: return null
+        val file = File(path)
+        if (!isInside(file, listOf(subtitleFolder(context))) || !file.isFile || file.length() > MAX_LOCAL_SUBTITLE_BYTES) return null
+        return runCatching { Subtitles.decodeBytes(file.readBytes()) }.getOrNull()
     }
 
     /** Lee un archivo de texto `content://` hasta [maxBytes] y lo decodifica en UTF-8/Windows-1252; null si excede o falla. */

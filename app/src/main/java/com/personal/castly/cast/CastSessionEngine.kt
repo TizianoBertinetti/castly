@@ -678,7 +678,7 @@ internal class CastSessionEngine(
             }
             val stream = if (subtitles != null) env.withSubtitles(positioned, subtitles) else positioned
             report.step(
-                subtitles?.let { "Subtítulos para el TV: ${it.cues.size} líneas (${it.language ?: "sin idioma"}) de ${it.source.substringBefore('?')}" }
+                subtitles?.let { "Subtítulos para el TV: ${if (it.live != null) "en vivo" else "${it.cues.size} líneas"} (${it.language ?: "sin idioma"}) de ${it.source.substringBefore('?')}" }
                     ?: "Sin subtítulos para el TV"
             )
 

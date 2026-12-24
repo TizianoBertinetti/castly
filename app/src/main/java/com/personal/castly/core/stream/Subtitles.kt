@@ -16,14 +16,24 @@ object Subtitles {
 
     data class Cue(val startMs: Long, val endMs: Long, val text: String)
 
+    /** Subtítulos que se siguen publicando mientras se miran. */
+    interface LiveSource {
+        fun current(): List<Cue>
+    }
+
     /** Subtítulos listos para servir, de dónde salieron (para el informe), idioma y desfase opcional. */
     class Track(
-        val cues: List<Cue>,
+        cues: List<Cue>,
         val source: String,
         val language: String?,
-        val shiftMs: Long = 0L
+        val shiftMs: Long = 0L,
+        /** En vivo las líneas van llegando, con los tiempos en el reloj del propio video. */
+        val live: LiveSource? = null
     ) {
-        fun withShift(shiftMs: Long): Track = Track(cues, source, language, shiftMs)
+        private val fixed = cues
+        val cues: List<Cue> get() = live?.current() ?: fixed
+
+        fun withShift(shiftMs: Long): Track = Track(fixed, source, language, shiftMs, live)
 
         /**
          * El .srt corrido [shiftMs] - [offsetMs]: en HLS cada salto arma un stream nuevo y el TV

@@ -14,6 +14,7 @@ okhttp = "4.12.0"
 media3 = "1.5.1"
 zxingCore = "3.5.4"
 junit = "4.13.2"
+json = "20250517"
 androidxTestRunner = "1.6.2"
 androidxJunit = "1.2.1"
 
@@ -64,6 +65,7 @@ androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.re
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 # Tests
+json = { group = "org.json", name = "json", version.ref = "json" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }

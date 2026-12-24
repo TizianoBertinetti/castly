@@ -30,11 +30,13 @@ internal class Remuxer(
     private val cueAt: (Long) -> String? = { null }
 ) {
 
+    private val isLive = prepared.playlist.isLive
     private val convertible = prepared.conversion.mode == ConvertMode.ALL
     private val defaultVideoDemuxer = prepared.videoInit?.let { Fmp4Demuxer(it, convertible) }
     private val converter = newConverter?.invoke { ticks -> cueAt(ticks / 90 + timelineMs) }
     /** Lo que hay que sumarle al reloj del segmento para tener el momento del video completo. */
     private var timelineMs = 0L
+    private var fromMp4 = false
     private val initDemuxers = HashMap<HlsInitMap, Fmp4Demuxer>().apply {
         val initUrl = prepared.playlist.initSegmentUrl
         if (initUrl != null && defaultVideoDemuxer != null) {
@@ -73,7 +75,9 @@ internal class Remuxer(
         if (segment.discontinuity) finish(sink)
         val samples = samplesOf(segment, data, forceDiscontinuity, videoPositionSec) ?: return
         val firstShown = samples.filter { it.track.kind == EsKind.VIDEO }.minOf { it.pts }
-        timelineMs = ((videoPositionSec ?: 0.0) * 1000).toLong() - firstShown / 90
+        // En vivo no hay principio: los subtítulos usan el reloj del propio video
+        timelineMs = if (isLive) (if (fromMp4) -Fmp4Demuxer.BASE_OFFSET / 90 else 0L)
+        else ((videoPositionSec ?: 0.0) * 1000).toLong() - firstShown / 90
         for (sample in samples) {
             converter.convert(listOf(sample)) { converted += it }
             if (converted.isNotEmpty() && converted.maxOf { it.dts } - converted.minOf { it.dts } >= PIECE_TICKS) sendConverted(sink)
@@ -134,10 +138,11 @@ internal class Remuxer(
             val demuxer = initDemuxers[map]
                 ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it, convertible) }?.also { initDemuxers[map] = it }
                 ?: defaultVideoDemuxer
-            if (demuxer != null) return demuxer.demux(data)
+            if (demuxer != null) return demuxer.demux(data).also { fromMp4 = true }
         }
         val looksTs = data.size >= 188 && data[0] == 0x47.toByte() && (data.size < 376 || data[188] == 0x47.toByte())
-        if (!looksTs && defaultVideoDemuxer != null) return defaultVideoDemuxer.demux(data)
+        if (!looksTs && defaultVideoDemuxer != null) return defaultVideoDemuxer.demux(data).also { fromMp4 = true }
+        fromMp4 = false
         val ts = TsDemuxer.demux(data)
         return Demuxed(ts.tracks, videoUnwrapper.unwrap(ts.samples))
     }

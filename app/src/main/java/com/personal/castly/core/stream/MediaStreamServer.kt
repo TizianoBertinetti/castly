@@ -249,6 +249,9 @@ object MediaStreamServer {
         cancelled: () -> Boolean = { false }
     ): List<Subtitles.Cue>? = SubtitleLoader(upstream).load(url, headers, cancelled)
 
+    /** Los subtítulos de un vivo, que se bajan a medida que salen. */
+    internal fun liveSubtitles(url: String, headers: Map<String, String>): Subtitles.LiveSource = LiveSubtitles(url, headers, upstream)
+
     /** Un WebSocket con MPEG-TS: el socket se abre recién cuando el TV pide el video. */
     fun prepareWebSocket(sourceUrl: String, headers: Map<String, String>, stats: StreamStats = StreamStats()): Session =
         register(Session(newId(), Kind.WEBSOCKET_TS, sourceUrl, headers, stats = stats))

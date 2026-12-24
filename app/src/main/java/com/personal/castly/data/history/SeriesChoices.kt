@@ -53,7 +53,7 @@ object SeriesChoices {
     fun remember(video: VideoUrl, tvLocation: String, choice: StreamChoice) {
         val key = keyFor(video.title, video.pageUrl) ?: return
         // Un archivo elegido a mano es de ese capítulo: ni él ni su desfase sirven para el que sigue
-        val localFile = choice.subtitleUrl?.startsWith("content://", ignoreCase = true) == true
+        val localFile = choice.subtitleUrl?.let { !it.startsWith("http", ignoreCase = true) } == true
         val kept = choice.copy(
             subtitleUrl = null,
             conversion = Conversion.NONE, // eso es de la TV, no de la serie

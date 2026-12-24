@@ -410,6 +410,7 @@ fun CastDeviceSheet(
                             },
                             canResetAutoQuality = lastLocation != null,
                             onPickLocalSubtitle = pickLocalSubtitle,
+                            videoTitle = titledVideo?.title.orEmpty(),
                             canConvert = lastLocation == null || CastManager.canConvertFor(lastLocation) ||
                                 sortedDevices.any { CastManager.canConvertFor(it.locationUrl) }
                         )

@@ -85,6 +85,7 @@ object AppSettings {
     private const val KEY_CONVERT_PREFIX = "convert_for_"
     private const val KEY_BURN_PREFIX = "burn_for_"
     private const val KEY_AUDIO = "audio_key"
+    private const val KEY_SUBTITLE_ACCOUNT = "subtitle_account_token"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_WEB_ASPECT_FIT = "web_aspect_fit"
     private const val KEY_WEB_SUB_SIZE = "web_sub_size"
@@ -190,6 +191,11 @@ object AppSettings {
     fun setQualityFor(tvLocation: String, maxHeight: Int?) {
         prefs.edit { putInt(KEY_QUALITY_PREFIX + tvLocation.hashCode(), maxHeight ?: 0) }
     }
+
+    /** Credencial de la cuenta de OpenSubtitles (nunca la contraseña). */
+    fun subtitleAccountToken(): String? = prefs.getString(KEY_SUBTITLE_ACCOUNT, null)
+
+    fun setSubtitleAccountToken(token: String?) = prefs.edit { putString(KEY_SUBTITLE_ACCOUNT, token) }
 
     /** Qué convierte el celular para esa TV (de fábrica, nada). */
     fun conversionFor(tvLocation: String?): Conversion = tvLocation?.let {

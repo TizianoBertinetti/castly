@@ -41,6 +41,7 @@ internal interface StreamBackend {
         url: String, headers: Map<String, String>, stats: StreamStats, conversion: Conversion, hasSubtitles: Boolean
     ): MediaStreamServer.Session? = null
     fun loadSubtitles(url: String, headers: Map<String, String>, cancelled: () -> Boolean): List<Subtitles.Cue>?
+    fun liveSubtitles(url: String, headers: Map<String, String>): Subtitles.LiveSource? = null
     fun resolveSite(pageUrl: String): PageVideoResolver.Site?
     suspend fun resolvePage(pageUrl: String): PageVideoResolver.Resolution
 }
@@ -90,9 +91,12 @@ internal class DefaultStreamBackend(
 
     override fun loadSubtitles(url: String, headers: Map<String, String>, cancelled: () -> Boolean): List<Subtitles.Cue>? {
         if (cancelled()) return null
-        if (url.startsWith("content://", ignoreCase = true)) return localSubtitleReader(url)
+        if (url.startsWith("content://", ignoreCase = true) || url.startsWith("file://", ignoreCase = true)) return localSubtitleReader(url)
         return MediaStreamServer.loadSubtitles(url, headers, cancelled)
     }
+
+    override fun liveSubtitles(url: String, headers: Map<String, String>): Subtitles.LiveSource =
+        MediaStreamServer.liveSubtitles(url, headers)
 
     override fun resolveSite(pageUrl: String): PageVideoResolver.Site? =
         PageVideoResolver.siteOf(pageUrl)
@@ -325,6 +329,7 @@ internal class CastStreamPreparer(
         if (cancelled() || choice.subtitles == false) return null
         val shift = choice.subtitleOffsetMs.coerceIn(Subtitles.MIN_OFFSET_MS, Subtitles.MAX_OFFSET_MS)
         val explicitUrl = choice.subtitleUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (stream.hls?.playlist?.isLive == true) return liveSubtitles(stream, headers, choice, subtitlesEnabledDefault, shift)
         if (explicitUrl != null) {
             val cues = try {
                 backend.loadSubtitles(explicitUrl, headers, cancelled)
@@ -376,6 +381,22 @@ internal class CastStreamPreparer(
             if (cues != null) return Subtitles.Track(cues, url, language, shiftMs = shift)
         }
         return null
+    }
+
+    /** En vivo solo los puede mostrar el celular, dibujados: una TV baja el archivo una sola vez, al empezar. */
+    private fun liveSubtitles(
+        stream: MediaStreamServer.Session, headers: Map<String, String>, choice: StreamChoice, enabledDefault: Boolean, shift: Long
+    ): Subtitles.Track? {
+        if (!stream.burnsSubtitles) return null
+        val all = stream.hls?.subtitles.orEmpty().filter { it.url != null && isHttpUrl(it.url) }
+        val wanted = all.firstOrNull { it.url == choice.subtitleUrl }
+            ?: all.toSubtitleOptions().firstOrNull { it.label == choice.subtitleLabel }?.let { o -> all.firstOrNull { it.url == o.url } }
+            ?: all.filter { it.preference >= 2 }.maxByOrNull { it.preference }?.takeIf {
+                choice.subtitles ?: (enabledDefault && stream.hls?.variant?.audioSpanish != true)
+            }
+            ?: return null
+        val url = wanted.url!!
+        return backend.liveSubtitles(url, headers)?.let { Subtitles.Track(emptyList(), url, wanted.language ?: wanted.name, shift, it) }
     }
 
     /** De YouTube/VK/Dailymotion/Vimeo saca el stream de nuevo (el guardado vence); del resto, el mismo. */

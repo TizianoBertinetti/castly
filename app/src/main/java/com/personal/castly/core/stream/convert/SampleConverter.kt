@@ -81,8 +81,13 @@ internal class SampleConverter(
 internal class CueFinder(private val track: () -> Subtitles.Track?) {
     fun at(videoMs: Long): String? {
         val current = track() ?: return null
-        val time = videoMs - current.shiftMs
+        var time = videoMs - current.shiftMs
         val cues = current.cues
+        // En vivo cuenta el reloj del video, que da la vuelta cada 26,5 h
+        if (current.live != null && cues.isNotEmpty()) {
+            val last = cues.last().startMs
+            if (time - last > CLOCK_WRAP_MS / 2) time -= CLOCK_WRAP_MS else if (last - time > CLOCK_WRAP_MS / 2) time += CLOCK_WRAP_MS
+        }
         // Las líneas vienen por orden de inicio: se busca la última que ya empezó y se mira hacia atrás
         var low = 0
         var high = cues.size
@@ -97,5 +102,6 @@ internal class CueFinder(private val track: () -> Subtitles.Track?) {
 
     private companion object {
         const val LOOK_BACK = 12
+        const val CLOCK_WRAP_MS = (1L shl 33) / 90L
     }
 }

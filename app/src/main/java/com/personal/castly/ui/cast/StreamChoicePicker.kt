@@ -22,6 +22,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.personal.castly.core.stream.LocalMediaReader
@@ -29,6 +33,7 @@ import com.personal.castly.core.stream.StreamChoice
 import com.personal.castly.core.stream.StreamOptions
 import com.personal.castly.core.stream.Subtitles
 import com.personal.castly.core.stream.convert.ConvertMode
+import com.personal.castly.core.subtitles.OpenSubtitles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,8 +52,21 @@ fun StreamChoicePicker(
     canResetAutoQuality: Boolean = false,
     onPickLocalSubtitle: (() -> Unit)? = null,
     /** La TV es DLNA: el celular puede convertir lo que ella no entiende. */
-    canConvert: Boolean = false
+    canConvert: Boolean = false,
+    /** Título del video, para buscarle subtítulos en internet. */
+    videoTitle: String? = null
 ) {
+    var searching by rememberSaveable { mutableStateOf(false) }
+    if (searching) {
+        SubtitleSearchDialog(
+            videoTitle = videoTitle.orEmpty(),
+            onPicked = { uri, label ->
+                searching = false
+                onChange(choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label, subtitleOffsetMs = 0L))
+            },
+            onDismiss = { searching = false }
+        )
+    }
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (options.heights.size > 1) {
             ChoiceRow("Calidad") {
@@ -122,6 +140,9 @@ fun StreamChoicePicker(
                 if (onPickLocalSubtitle != null) {
                     Chip("+ Archivo", selected = false, onClick = onPickLocalSubtitle)
                 }
+                if (videoTitle != null && OpenSubtitles.available) {
+                    Chip("Buscar en internet", selected = false) { searching = true }
+                }
             }
         }
         val canAdjustOffset = subsActive &&
@@ -164,6 +185,8 @@ fun StreamChoicePicker(
             val help = when {
                 conversion.burnSubtitles && subsActive || conversion.mode == ConvertMode.ALL ->
                     "Usa más batería y el celular se calienta. Se recuerda para esta tele."
+                subsActive && conversion.mode == ConvertMode.NONE ->
+                    "Si la tele no los muestra, o el canal es en vivo, elegí que los ponga el celular."
                 conversion.mode == ConvertMode.AUDIO -> "Para cuando se ve pero no se escucha. Se recuerda para esta tele."
                 else -> null
             }

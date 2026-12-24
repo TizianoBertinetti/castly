@@ -588,7 +588,8 @@ fun RemoteControlSheet(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Dock único de herramientas
-                val canShowTracks = !sessionState.isScreenMirroring && (!options.isEmpty || choice.subtitleUrl != null || sessionState.canSeek)
+                val canShowTracks = !sessionState.isScreenMirroring && (!options.isEmpty || choice.subtitleUrl != null || sessionState.canSeek ||
+                    (!sessionState.isWebReceiver && CastManager.canConvertForCurrentTv()))
                 val effectiveDock = when {
                     activeDock == RemoteDockPanel.JUMPS && !sessionState.canSeek -> null
                     activeDock == RemoteDockPanel.TRACKS && !canShowTracks -> null
@@ -700,6 +701,7 @@ fun RemoteControlSheet(
                                         onChange = { CastManager.changeChoice(it) },
                                         canResetAutoQuality = canResetAutoQuality,
                                         onPickLocalSubtitle = pickLocalSubtitle,
+                                        videoTitle = sessionState.videoTitle.orEmpty(),
                                         canConvert = !sessionState.isWebReceiver && CastManager.canConvertForCurrentTv()
                                     )
                                 }
