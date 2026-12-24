@@ -509,6 +509,13 @@ object CastManager {
      * tiene largo, así que rearmamos un stream nuevo desde el segmento pedido y se lo
      * volvemos a mandar al TV (Stop + SetAVTransportURI + Play).
      */
+    /** Pausa o sigue; sin nada en la tele no hace nada. */
+    fun togglePlayPause() {
+        val state = sessionState.value
+        if (!state.isCasting || state.isScreenMirroring) return
+        if (state.isPlaying) pause() else play()
+    }
+
     fun seekTo(positionMs: Long, debounceMs: Long = 0L) = engine.seekTo(positionMs, debounceMs)
 
     /** Saltos relativos de los botones -10s / +10s. */

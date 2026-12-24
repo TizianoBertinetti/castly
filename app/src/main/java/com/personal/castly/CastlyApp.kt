@@ -11,6 +11,7 @@ import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.history.SeriesChoices
 import com.personal.castly.data.iptv.IptvStore
 import com.personal.castly.data.settings.AppSettings
+import com.personal.castly.ui.quick.CastWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -51,6 +52,7 @@ class CastlyApp : Application() {
         // Inicializamos el CastManager para tener acceso al contexto de aplicación
         // para lanzar el servicio de Proxy Local si fuera necesario.
         com.personal.castly.cast.CastManager.init(this)
+        applicationScope.launch { CastWidget.follow(applicationContext) }
     }
 
     override fun onTrimMemory(level: Int) {

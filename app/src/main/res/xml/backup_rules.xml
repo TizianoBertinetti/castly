@@ -3,6 +3,8 @@
 <full-backup-content>
     <exclude domain="file" path="historial_de_envios.txt" />
     <exclude domain="file" path="cola_de_reproduccion.txt" />
+    <exclude domain="file" path="elecciones_por_serie.txt" />
+    <exclude domain="file" path="subtitulos" />
     <exclude domain="file" path="ultimo_envio_al_tv.txt" />
     <exclude domain="file" path="adblock" />
     <exclude domain="file" path="iptv" />

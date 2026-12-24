@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_description">Pausar, adelantar o detener lo que estás viendo en la tele</string>
+    <string name="widget_idle">Nada en la tele</string>
+    <string name="widget_back">Retroceder</string>
+    <string name="widget_toggle">Pausar o seguir</string>
+    <string name="widget_forward">Adelantar</string>
+    <string name="widget_stop">Detener</string>
+    <string name="tile_label">Pausar la tele</string>
+    <dimen name="widget_radius">20dp</dimen>
+    <color name="widget_card">#FFFFFF</color>
+    <color name="widget_text">#141821</color>
+    <color name="widget_muted">#5A6272</color>
+    <style name="WidgetButton">
+        <item name="android:layout_width">44dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">?android:attr/selectableItemBackgroundBorderless</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:tint">@color/widget_text</item>
+    </style>
+</resources>

@@ -13,6 +13,8 @@ class FavoritesRepository internal constructor(private val dao: FavoriteDao) {
 
     fun observeAll(): Flow<List<FavoriteEntity>> = dao.observeAll()
 
+    suspend fun getAll(): List<FavoriteEntity> = dao.getAll()
+
     fun observeByCategory(category: FavoriteCategory): Flow<List<FavoriteEntity>> =
         dao.observeByCategory(category)
 

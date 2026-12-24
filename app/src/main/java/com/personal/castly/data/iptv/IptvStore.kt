@@ -265,6 +265,44 @@ object IptvStore {
         }
     }
 
+    /** Una lista tal como se importó, para la copia de seguridad. */
+    data class Saved(val name: String, val sourceUrl: String?, val text: String)
+
+    internal fun export(): List<Saved> {
+        ensureLoadedSync()
+        ioExecutor.submit {}.get()
+        val (dir, lists) = synchronized(lock) { rootDir to _playlists.value }
+        if (dir == null) return emptyList()
+        return lists.mapNotNull { list ->
+            runCatching { File(dir, "${list.id}.m3u").readText() }.getOrNull()?.let { Saved(list.name, list.sourceUrl, it) }
+        }
+    }
+
+    internal fun exportFavorites(): List<String> {
+        ensureLoadedSync()
+        return synchronized(lock) { _favoriteUrls.value.toList() }
+    }
+
+    /** Agrega las listas que falten; devuelve cuántas entraron. */
+    internal fun merge(lists: List<Saved>): Int {
+        ensureLoadedSync()
+        // Cada importación queda primera: al revés conservan el orden
+        return lists.asReversed().count { saved ->
+            val known = _playlists.value.any { if (saved.sourceUrl != null) it.sourceUrl == saved.sourceUrl else it.name == saved.name }
+            !known && importFromText(saved.name, saved.text, saved.sourceUrl) is ImportResult.Success
+        }
+    }
+
+    internal fun mergeFavorites(urls: List<String>): Int {
+        ensureLoadedSync()
+        synchronized(lock) {
+            val current = _favoriteUrls.value
+            val added = urls.filter { it !in current && M3uPlaylist.isPublicHttpUrl(it) }.distinct().take(MAX_FAVORITES - current.size)
+            if (added.isNotEmpty()) saveFavoritesLocked(current + added)
+            return added.size
+        }
+    }
+
     private fun downloadM3u(url: String): Pair<String, String> {
         val client = UpstreamClient()
         val headers = mapOf("User-Agent" to DEFAULT_FETCH_UA)

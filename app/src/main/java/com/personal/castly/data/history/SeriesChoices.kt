@@ -75,6 +75,17 @@ object SeriesChoices {
         ioExecutor.execute { HistoryTsv.writeAtomically(target, payload) }
     }
 
+    internal fun export(): String {
+        ioExecutor.submit {}.get()
+        return synchronized(this) { encode(entries) }
+    }
+
+    /** Suma las de una copia sin pisar lo que ya se eligió en este celular. */
+    internal fun merge(text: String) {
+        ioExecutor.submit {}.get()
+        synchronized(this) { save((entries + decode(text)).distinctBy { it.key }) }
+    }
+
     internal fun flushForTest() {
         ioExecutor.submit {}.get()
     }

@@ -151,6 +151,27 @@ object CastHistory {
         ioExecutor.execute { writeAtomically(target, payload) }
     }
 
+    /** Todo el historial, para la copia de seguridad. Bloqueante: espera a que termine de cargar. */
+    internal fun export(): String {
+        ioExecutor.submit {}.get()
+        return synchronized(this) { encode(_entries.value) }
+    }
+
+    /** Suma lo de una copia; de un video que ya estaba queda lo más reciente. Devuelve cuántos se agregaron. */
+    internal fun merge(text: String): Int {
+        ioExecutor.submit {}.get()
+        return synchronized(this) {
+            val current = _entries.value
+            val incoming = decode(text).filter { it.streamUrl.startsWith("http", ignoreCase = true) }
+            val merged = ArrayList<CastHistoryEntry>()
+            for (entry in (current + incoming).sortedByDescending { it.castAtMs }) {
+                if (merged.none { it.sameVideo(entry.pageUrl, entry.streamUrl) }) merged += entry
+            }
+            save(merged)
+            _entries.value.count { it !in current }
+        }
+    }
+
     internal fun flushForTest() {
         ioExecutor.submit {}.get()
     }

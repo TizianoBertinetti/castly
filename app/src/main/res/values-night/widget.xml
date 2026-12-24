@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_card">#161A23</color>
+    <color name="widget_text">#F1F3F8</color>
+    <color name="widget_muted">#A3ABBC</color>
+</resources>

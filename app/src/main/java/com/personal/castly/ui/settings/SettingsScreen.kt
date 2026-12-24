@@ -1,5 +1,8 @@
 package com.personal.castly.ui.settings
 
+import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -10,6 +13,9 @@ import android.text.format.DateUtils
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,7 +56,11 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveModerator
 import androidx.compose.material.icons.filled.Search
@@ -100,6 +110,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.BuildConfig
+import com.personal.castly.R
+import com.personal.castly.data.backup.Backup
+import com.personal.castly.ui.quick.CastTileService
+import com.personal.castly.ui.quick.CastWidget
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.adblocker.AdBlockEngine
 import com.personal.castly.core.update.UpdateChecker
@@ -118,6 +132,8 @@ import com.personal.castly.ui.theme.ColonRed
 import com.personal.castly.ui.theme.DarkPalette
 import com.personal.castly.ui.theme.LightPalette
 import com.personal.castly.ui.theme.SurfaceVariantDark
+import java.io.IOException
+import java.time.LocalDate
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -155,6 +171,23 @@ fun SettingsScreen(
 
     val checkUpdates by AppSettings.checkUpdates.collectAsStateWithLifecycle()
     val newVersion by UpdateChecker.newVersion.collectAsStateWithLifecycle()
+
+    val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { Backup.save(context, it) } }
+            }
+            onShowSnackbar(if (saved.isSuccess) "Copia guardada" else "No se pudo guardar la copia")
+        }
+    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)!!.use { Backup.restore(context, it) } }
+            }
+            onShowSnackbar(restored.fold({ "Listo: $it" }, { (it as? IOException)?.message ?: "No se pudo leer la copia" }))
+        }
+    }
 
     var showEngineDialog by remember { mutableStateOf(false) }
     var licenseTexts by remember { mutableStateOf<String?>(null) }
@@ -233,6 +266,57 @@ fun SettingsScreen(
                 },
                 leadingIcon = Icons.Default.BatterySaver,
                 badge = if (batteryUnrestricted) "Sin límites" else "Optimizada"
+            )
+        }
+
+        SettingsGroup("Accesos rápidos") {
+            ClickRow(
+                title = "Botón en los ajustes rápidos",
+                subtitle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    "Pausá la tele deslizando desde arriba de la pantalla, sin abrir Castly."
+                } else {
+                    "Deslizá desde arriba, tocá el lápiz y arrastrá «Pausar la tele»."
+                },
+                onClick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    { addTile(context, onShowSnackbar) }
+                } else {
+                    null
+                },
+                leadingIcon = Icons.Default.PauseCircle
+            )
+            GroupDivider()
+            ClickRow(
+                title = "Widget en la pantalla de inicio",
+                subtitle = "Muestra qué estás viendo y te deja pausar, adelantar o detener.",
+                onClick = {
+                    val manager = AppWidgetManager.getInstance(context)
+                    val asked = manager.isRequestPinAppWidgetSupported &&
+                        manager.requestPinAppWidget(ComponentName(context, CastWidget::class.java), null, null)
+                    if (!asked) onShowSnackbar("Mantené apretada la pantalla de inicio, tocá Widgets y buscá Castly")
+                },
+                leadingIcon = Icons.Default.Widgets
+            )
+        }
+
+        SettingsGroup("Copia de seguridad") {
+            ClickRow(
+                title = "Guardar en un archivo",
+                subtitle = "Tus sitios, el historial, lo elegido en cada serie y las listas de canales. Muestra qué viste: guardalo en un lugar tuyo.",
+                onClick = {
+                    runCatching { saveBackup.launch("Castly ${LocalDate.now()}.zip") }
+                        .onFailure { onShowSnackbar("No hay ninguna app para guardar archivos") }
+                },
+                leadingIcon = Icons.Default.Save
+            )
+            GroupDivider()
+            ClickRow(
+                title = "Recuperar de un archivo",
+                subtitle = "Agrega lo que falte. No borra nada de lo que ya tenés.",
+                onClick = {
+                    runCatching { openBackup.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) }
+                        .onFailure { onShowSnackbar("No hay ninguna app para abrir archivos") }
+                },
+                leadingIcon = Icons.Default.Restore
             )
         }
 
@@ -887,6 +971,21 @@ private fun readLicenseTexts(context: Context): String = runCatching {
 }.getOrDefault("").ifEmpty { "No se pudieron leer los textos. Están en el repositorio del proyecto." }
 
 /** Cookies, almacenamiento de las páginas (localStorage, IndexedDB), caché HTTP del WebView, historial, cola e informe de envíos. */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun addTile(context: Context, onShowSnackbar: (String) -> Unit) {
+    context.getSystemService(StatusBarManager::class.java).requestAddTileService(
+        ComponentName(context, CastTileService::class.java),
+        context.getString(R.string.tile_label),
+        android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_stat_castly),
+        context.mainExecutor
+    ) { result ->
+        when (result) {
+            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> onShowSnackbar("Botón agregado")
+            StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> onShowSnackbar("El botón ya está en los ajustes rápidos")
+        }
+    }
+}
+
 private fun clearBrowsingData(context: Context) {
     CastHistory.clear()
     CastQueue.clear()

@@ -167,7 +167,7 @@ class CastPlaybackService : Service() {
         }
         // Botones de la notificación en Android < 13 (desde 13 el sistema usa la MediaSession)
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> togglePlayPause()
+            ACTION_PLAY_PAUSE -> CastManager.togglePlayPause()
             ACTION_REWIND -> CastManager.skip(-CastManager.SKIP_MS)
             ACTION_FORWARD -> CastManager.skip(CastManager.SKIP_MS)
             ACTION_STOP -> CastManager.stop()
@@ -232,15 +232,6 @@ class CastPlaybackService : Service() {
 
     private fun relaxWifiLock() {
         wifiLock?.takeIf { it.isHeld }?.release()
-    }
-
-    private fun togglePlayPause() {
-        if (CastManager.sessionState.value.isPlaying) {
-            CastManager.pause()
-        } else {
-            ensureWifiLock()
-            CastManager.play()
-        }
     }
 
     private inner class SessionCallback : MediaSession.Callback() {
