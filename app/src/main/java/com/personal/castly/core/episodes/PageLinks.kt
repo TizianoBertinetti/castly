@@ -2,6 +2,7 @@ package com.personal.castly.core.episodes
 
 import android.webkit.WebView
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import kotlin.coroutines.resume
 
@@ -11,8 +12,11 @@ object PageLinks {
     /** La dirección del próximo capítulo según la página abierta en [webView], o null. Hilo principal. */
     suspend fun nextEpisode(webView: WebView): String? {
         val page = webView.url?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
-        val json = suspendCancellableCoroutine { cont ->
-            webView.evaluateJavascript(SCRIPT) { if (cont.isActive) cont.resume(it) }
+        // Si la página se cuelga o se cae, el WebView no contesta nunca
+        val json = withTimeoutOrNull(TIMEOUT_MS) {
+            suspendCancellableCoroutine<String?> { cont ->
+                webView.evaluateJavascript(SCRIPT) { if (cont.isActive) cont.resume(it) }
+            }
         }
         return NextEpisodeFinder.find(page, parse(json))
     }
@@ -24,6 +28,8 @@ object PageLinks {
             NextEpisodeFinder.Link(link.getString(0), link.getString(1), link.getString(2), link.getString(3))
         }
     }.getOrDefault(emptyList())
+
+    private const val TIMEOUT_MS = 3_000L
 
     /** Solo links con algún número o que dicen "siguiente", recortados: hay páginas con miles de links. */
     private const val SCRIPT = """

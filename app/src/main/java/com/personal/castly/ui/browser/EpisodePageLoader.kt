@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
@@ -40,6 +41,7 @@ internal object EpisodePageLoader {
     private const val TAG = "EpisodePageLoader"
     private const val TIMEOUT_MS = 45_000L
     private const val STEP_MS = 500L
+    private const val JS_TIMEOUT_MS = 3_000L
     /** Desde que aparece el primer video: puede ser un anuncio o una variante, y el bueno llega después. */
     private const val SETTLE_ADAPTIVE_MS = 2_500L
     private const val SETTLE_FILE_MS = 6_000L
@@ -153,9 +155,12 @@ internal object EpisodePageLoader {
 
     /** Toca el centro del player más grande de la página, como haría el usuario para darle play. */
     private suspend fun tapPlayer(webView: WebView) {
-        val json = suspendCancellableCoroutine { cont ->
-            webView.evaluateJavascript(PLAYER_CENTER_JS) { if (cont.isActive) cont.resume(it) }
-        }
+        // Si la página se cuelga o se cae, el WebView no contesta nunca
+        val json = withTimeoutOrNull(JS_TIMEOUT_MS) {
+            suspendCancellableCoroutine<String?> { cont ->
+                webView.evaluateJavascript(PLAYER_CENTER_JS) { if (cont.isActive) cont.resume(it) }
+            }
+        } ?: return
         val center = runCatching { JSONArray(json) }.getOrNull() ?: return
         val x = (center.optDouble(0, 0.5) * WIDTH).toFloat()
         val y = (center.optDouble(1, 0.5) * HEIGHT).toFloat()
