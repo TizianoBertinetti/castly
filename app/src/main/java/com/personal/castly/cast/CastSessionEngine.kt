@@ -139,7 +139,7 @@ internal data class EngineConfig(
     val wifiSettleMs: Long = 1_000L,
     val wifiWaitMs: Long = 15_000L,
     val wifiPollStepMs: Long = 500L,
-    val seekWhenPlayingAttempts: Int = 30,
+    val seekWhenPlayingAttempts: Int = 180,
     val seekWhenPlayingIntervalMs: Long = 500L,
     val progressSaveEvery: Int = 10,
     val naturalEndMs: Long = 30_000L,
@@ -1391,7 +1391,7 @@ internal class CastSessionEngine(
 
     internal fun onPageRelay() {
         env.activeReport()?.step("El sitio no aceptó el WebSocket del celular: el video pasa por la página abierta")
-        env.showMessage("Este video se retransmite desde la página: dejá Castly abierto mientras lo mirás.")
+        env.showMessage("Este video se retransmite desde la página: dejala abierta en el navegador de Castly mientras lo mirás.")
     }
 
     private suspend fun waitForWifi(): Boolean {

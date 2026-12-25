@@ -167,7 +167,9 @@ object ChromecastDiscovery {
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!seenServices.add(serviceInfo.serviceName)) return
                 launch {
-                    val resolved = resolveServiceInfo(nsd, serviceInfo, activeCleanups) ?: return@launch
+                    val resolved = resolveServiceInfo(nsd, serviceInfo, activeCleanups)
+                        ?: resolveServiceInfo(nsd, serviceInfo, activeCleanups) // recién despierta suele fallar la primera
+                        ?: return@launch
                     registerDevice(resolved)
                 }
             }

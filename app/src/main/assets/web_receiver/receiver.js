@@ -695,7 +695,12 @@
             if (cmd && typeof cmd.seq === "number" && cmd.seq > lastSeq) {
               lastSeq = cmd.seq;
             }
-            processCommand(cmd);
+            // Un comando que falla no puede cortar la escucha: la tele quedaría «conectada» sin recibir nada más
+            try {
+              processCommand(cmd);
+            } catch (e) {
+              if (window.console) console.error("Comando " + (cmd && cmd.type), e);
+            }
           }
         }
         pollLoop();
@@ -882,16 +887,8 @@
     }
   });
 
-  function sendDisconnectBeacon() {
-    if (!authToken) return;
-    var url = "/tv/disconnect?token=" + encodeURIComponent(authToken);
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon(url, "");
-    }
-  }
-
-  window.addEventListener("pagehide", sendDisconnectBeacon);
-  window.addEventListener("beforeunload", sendDisconnectBeacon);
+  // Al recargar o cambiar de pestaña no se avisa que se fue: boot() retoma la sesión guardada, y si la tele se
+  // cerró de verdad, el celular lo nota cuando deja de recibir su estado.
 
   function boot() {
     var path = window.location.pathname || "/";

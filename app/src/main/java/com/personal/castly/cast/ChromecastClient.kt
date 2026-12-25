@@ -156,6 +156,8 @@ class ChromecastClient(
                             connectTransport(ready.transportId!!)
                             return ready.transportId
                         }
+                    // Contestó pero la app todavía no abrió: la respuesta ya se usó, y dejarla haría girar la espera sin pausa
+                    reply = CompletableFuture()
                 }
                 val now = System.currentTimeMillis()
                 if (now >= deadline) {

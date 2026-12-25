@@ -62,7 +62,7 @@ internal class PlaybackWatcher(
 
         val uri = sample.trackUri
         val foreign = ownHost != null && uri != null && uri.startsWith("http", ignoreCase = true) &&
-            !uri.contains(ownHost) && state in ACTIVE_STATES
+            !isOwn(uri, ownHost) && state in ACTIVE_STATES
         if (foreign) {
             if (foreignSince < 0) foreignSince = now
             if (now - foreignSince >= stoppedAfterMs) return OTHER_CONTENT
@@ -112,4 +112,10 @@ internal class PlaybackWatcher(
         const val COULD_NOT_PLAY = "El TV aceptó el video pero no lo pudo reproducir."
         const val NEVER_REQUESTED = "El TV aceptó el video pero nunca lo fue a buscar."
     }
+}
+
+/** Compara el host entero: 192.168.1.5 no es 192.168.1.50. */
+private fun isOwn(uri: String, ownHost: String): Boolean {
+    val host = runCatching { java.net.URI(uri).host }.getOrNull() ?: return uri.contains(ownHost)
+    return host.trim('[', ']').equals(ownHost, ignoreCase = true)
 }

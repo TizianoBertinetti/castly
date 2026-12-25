@@ -103,6 +103,12 @@ internal class ScreenMirrorController(
         val proj = mgr.getMediaProjection(resultCode, data)
             ?: throw IOException("No se pudo iniciar la captura de pantalla")
         projection = proj
+        if (stopped.get()) {
+            // Se detuvo mientras Android entregaba la captura: stop() ya pasó y no la vio
+            projection = null
+            runCatching { proj.stop() }
+            throw IOException("Se detuvo la transmisión de pantalla")
+        }
         try {
             // Obligatorio en Android 14+ antes de crear el VirtualDisplay
             proj.registerCallback(projectionCallback, mainHandler)

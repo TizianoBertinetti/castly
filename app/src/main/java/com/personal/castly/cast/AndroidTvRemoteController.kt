@@ -182,6 +182,11 @@ object AndroidTvRemoteController {
         closeIfCancelled(s)
         session = s
         setPhase(AndroidTvRemotePhase.CONNECTED, null)
+        // Si la tele cortó antes de llegar acá, onClosed no encontró la sesión y nadie más avisa
+        if (!s.isAlive() && session === s) {
+            session = null
+            setPhase(AndroidTvRemotePhase.ERROR, "La tele cerró la conexión del control.")
+        }
     }
 
     /** Conectar bloquea y no se interrumpe: si mientras tanto se eligió otra tele, esta conexión ya no va. */
