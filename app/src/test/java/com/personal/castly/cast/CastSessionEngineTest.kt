@@ -927,6 +927,19 @@ class CastSessionEngineTest {
     }
 
     @Test
+    fun `duplicar la pantalla devuelve el sonido y no calla la tele nueva`() = runBlocking {
+        val env = FakeCastEnvironment()
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "V"))
+        engine.setMuted(true, forPhoneAudio = true)
+        awaitUntil { env.mutedDevices.size == 1 }
+        engine.startScreenMirror(testDevice().copy(id = "tv-2"), "Pantalla", 720) { ScreenMirrorHub() }
+        awaitUntil { env.castCalls.size == 2 }
+        delay(60)
+        assertEquals(listOf("tv-1" to true, "tv-1" to false), env.mutedDevices.toList())
+    }
+
+    @Test
     fun `volver atras mientras se busca el siguiente lo deja en la cola`() = runBlocking {
         val dos = VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Dos")
         val tres = VideoUrl("https://cdn/3.m3u8", StreamType.HLS, title = "Tres")

@@ -52,12 +52,12 @@ object HlsNativeProxy {
      */
     internal class Numbering {
         private val numbers = HashMap<Long, Long>()
-        private var next = 0L
+        private var next = Long.MIN_VALUE
 
         @Synchronized
         fun of(segments: List<HlsSegment>): List<Long> {
-            val counted = segments.zipWithNext().all { (a, b) -> b.sequence - a.sequence == 1L }
-            if (counted && numbers.isEmpty()) return segments.map { it.sequence }
+            // Arranca en el número de origen: con un contador común queda igual, y nunca retrocede
+            if (next == Long.MIN_VALUE) next = segments.firstOrNull()?.sequence ?: return emptyList()
             return segments.map { seg -> numbers.getOrPut(seg.sequence) { next++ } }
         }
     }

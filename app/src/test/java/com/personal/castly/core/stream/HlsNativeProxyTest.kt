@@ -152,9 +152,23 @@ class HlsNativeProxyTest {
             val first = Regex("#EXT-X-MEDIA-SEQUENCE:(\\d+)").find(text)!!.groupValues[1].toLong()
             return first to Regex("seg_(\\d+)\\.").findAll(text).map { it.groupValues[1].toLong() }.toList()
         }
-        assertEquals(0L to listOf(0L, 1L, 2L), render(0))
+        val base = 1_700_000_000_000L
+        assertEquals(base to listOf(base, base + 1, base + 2), render(0))
         // Al recargar, la ventana avanza uno y los que quedan conservan su número
-        assertEquals(1L to listOf(1L, 2L, 3L), render(1))
-        assertEquals("https://cdn/3.m4s", state.videoSegments[3L]?.url)
+        assertEquals(base + 1 to listOf(base + 1, base + 2, base + 3), render(1))
+        assertEquals("https://cdn/3.m4s", state.videoSegments[base + 3]?.url)
+    }
+
+    @Test
+    fun `la numeracion de un vivo nunca retrocede`() {
+        fun segment(sequence: Long) = HlsSegment("https://cdn/$sequence.ts", 4.0, sequence, null, null, false)
+        // Arranca con un solo segmento: todavía no se sabe si son horas o un contador
+        val hours = HlsNativeProxy.Numbering()
+        assertEquals(listOf(4_000L), hours.of(listOf(segment(4_000))))
+        assertEquals(listOf(4_000L, 4_001L), hours.of(listOf(segment(4_000), segment(8_000))))
+        // Un contador común con un hueco
+        val counter = HlsNativeProxy.Numbering()
+        assertEquals(listOf(500L, 501L, 502L), counter.of(listOf(segment(500), segment(501), segment(502))))
+        assertEquals(listOf(501L, 502L, 503L), counter.of(listOf(segment(501), segment(502), segment(504))))
     }
 }

@@ -225,13 +225,9 @@ object PhoneAudioSync {
         releasePlayer()
         loadedSourceKey = null
 
-        val shouldUnmute = restoreTvMute && mutedTvByUs &&
-            CastManager.sessionState.value.isCasting &&
-            CastManager.sessionState.value.isMuted
+        // Sin mirar si la tele figura muda: si el video nuevo todavía carga, hay que cancelar el mudo que venía
+        if (restoreTvMute && mutedTvByUs && CastManager.sessionState.value.isCasting) CastManager.setMuted(false)
         mutedTvByUs = false
-        if (shouldUnmute) {
-            CastManager.toggleMute()
-        }
 
         val (label, bt) = detectAudioOutput()
         _state.update {
@@ -381,7 +377,7 @@ object PhoneAudioSync {
                     it.copy(
                         isBuffering = buffering,
                         isPlaying = playbackState == Player.STATE_READY && exo.playWhenReady,
-                        error = if (playbackState == Player.STATE_READY) null else it.error
+                        error = if (playbackState == Player.STATE_READY && !pausedLocally) null else it.error
                     )
                 }
             }

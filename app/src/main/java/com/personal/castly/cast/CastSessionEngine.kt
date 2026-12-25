@@ -317,7 +317,9 @@ internal class CastSessionEngine(
         val gen = synchronized(stateLock) {
             if (currentDevice != null) saveProgress()
             switching = null
-            moveSoundTo(device)
+            // Al duplicar la pantalla se apaga la escucha en el celular: el sonido vuelve a la tele
+            muteNextDevice = false
+            takeSoundBack()?.let { giveSoundBack -> scope.launch { giveSoundBack() } }
             clearPreviousCastLocked()
             castJob?.cancel()
             val g = generation.incrementAndGet()
@@ -413,7 +415,6 @@ internal class CastSessionEngine(
             when (result) {
                 is DlnaController.CastResult.Ok -> {
                     env.rememberTv(device.locationUrl)
-                    muteIfSoundIsOnPhone()
                     startPolling(device, expectedGen)
                 }
                 is DlnaController.CastResult.Failed -> {
@@ -904,7 +905,7 @@ internal class CastSessionEngine(
                         }
                         val positioned = seekOrFail(gen, device) {
                             when {
-                                prepared.isHls && !prepared.isLive && position > 0 -> env.seekHls(prepared, position / 1000.0)
+                                prepared.isHls && !prepared.isLive && (position > 0 || prepared.startOffsetSec > 0.0) -> env.seekHls(prepared, position / 1000.0)
                                 // Quien había retrocedido en un vivo sigue donde estaba, no salta al borde
                                 prepared.isLive && prepared.hls != null && prepared.liveDvrSec > 0 &&
                                     behindMs > prepared.liveBehindSec * 1000 + LIVE_EDGE_TOLERANCE_MS -> env.seekLiveHls(prepared, behindMs / 1000.0)
