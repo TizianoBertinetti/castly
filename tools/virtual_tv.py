@@ -340,7 +340,8 @@ def probe_media(url: str, cap: CaptureLog, user_agent: str, capture_bytes: int, 
         probe: dict = {"method": method, "url": url, "request_headers": req_headers}
         t0 = time.time()
         try:
-            conn = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=15)
+            conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(parsed.hostname, parsed.port, timeout=15)
             conn.request(method, path, headers=req_headers)
             resp = conn.getresponse()
             probe.update(status=resp.status, reason=resp.reason, http_version=f"HTTP/{resp.version / 10:.1f}",

@@ -12,6 +12,7 @@ Necesita ffprobe (viene con ffmpeg). Guarda la captura en tools/stream_captures/
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import shutil
 import subprocess
@@ -39,7 +40,12 @@ def capture(url: str, seconds: int, dest: Path) -> int:
     with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as out:
         print(f"[captura] HTTP {resp.status} {resp.headers.get('Content-Type')}")
         while time.time() - start < seconds:
-            chunk = resp.read1(65536)
+            try:
+                chunk = resp.read1(65536)
+            except (OSError, http.client.HTTPException) as e:
+                # Ese corte es lo que se quiere diagnosticar: se analiza lo que se llegó a grabar
+                print(f"[captura] el stream se cortó: {e!r}")
+                break
             if not chunk:
                 print("[captura] el servidor cerró el stream")
                 break

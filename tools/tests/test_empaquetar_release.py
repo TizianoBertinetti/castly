@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 import zipfile
@@ -40,6 +41,15 @@ class EmpaquetarReleaseTest(unittest.TestCase):
         files = pkg.package(self.root)
         self.assertEqual(files[0].name, "castly-1.2.3.apk")
         self.assertNotIn("SIN FIRMAR", (self.root / "dist" / "NOTAS.md").read_text(encoding="utf-8"))
+
+    def test_con_los_dos_apk_vale_el_mas_nuevo(self):
+        signed, unsigned = self.root / "app-release.apk", self.root / "app-release-unsigned.apk"
+        for apk in (signed, unsigned):
+            apk.write_bytes(b"x")
+        for old, new in ((signed, unsigned), (unsigned, signed)):
+            os.utime(old, (1000, 1000))
+            os.utime(new, (2000, 2000))
+            self.assertEqual(pkg.find_apk(self.root), (new, new == signed))
 
     def test_rechaza_tag_distinto_de_la_version(self):
         fake_project(self.root, "app-release.apk")

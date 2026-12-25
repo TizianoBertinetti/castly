@@ -755,6 +755,7 @@ class DlnaClient:
         self.log(f"[*] Polling GetTransportInfo (timeout={timeout}s, interval={interval}s)...")
         start_time = time.time()
         poll_count = 0
+        state = None
 
         while time.time() - start_time < timeout:
             poll_count += 1
@@ -1392,8 +1393,8 @@ class StreamProxyHandler(BaseHTTPRequestHandler):
                             self.wfile.write(body)
                         bytes_transferred = len(body) if not is_head else 0
                 else:
-                    # Live upstream proxy fetch
-                    upstream_url = session.upstream_url if session and session.upstream_url else query_params.get("url", "")
+                    # Live upstream proxy fetch. La url de la consulta gana: las líneas reescritas traen session y url
+                    upstream_url = query_params.get("url") or (session.upstream_url if session else "")
                     if not upstream_url:
                         status_code = 400
                         self.send_response(400)
@@ -1402,6 +1403,12 @@ class StreamProxyHandler(BaseHTTPRequestHandler):
                         self.end_headers()
                         if not is_head:
                             self.wfile.write(msg)
+                        return
+
+                    # urllib también abre file://, y el proxy escucha en toda la red
+                    if urlparse(upstream_url).scheme not in ("http", "https"):
+                        status_code = 400
+                        self.send_error(400, "Unsupported upstream url scheme")
                         return
 
                     up_headers = dict(session.upstream_headers) if session else {}
@@ -1536,12 +1543,17 @@ class StreamProxyHandler(BaseHTTPRequestHandler):
                                         self.send_header("contentFeatures.dlna.org", dlna_profile)
                                         resp_headers["contentFeatures.dlna.org"] = dlna_profile
                                 self.end_headers()
-                                while True:
-                                    chunk = up_resp.read(65536)
-                                    if not chunk:
-                                        break
-                                    self.wfile.write(chunk)
-                                    bytes_transferred += len(chunk)
+                                # Con las cabeceras ya enviadas, otra respuesta HTTP se metería dentro del video
+                                try:
+                                    while True:
+                                        chunk = up_resp.read(65536)
+                                        if not chunk:
+                                            break
+                                        self.wfile.write(chunk)
+                                        bytes_transferred += len(chunk)
+                                except Exception as e:
+                                    error_msg = f"Stream interrupted: {e}"
+                                    self.close_connection = True
                         except urllib.error.HTTPError as he:
                             status_code = he.code
                             self.send_response(status_code)
@@ -1587,7 +1599,7 @@ class StreamProxyHandler(BaseHTTPRequestHandler):
             elif path in ("/proxy/hls", "/proxy/hls/master.m3u8"):
                 session_id = query_params.get("session", "")
                 session = app.sessions.get(session_id) if (app and session_id) else None
-                upstream_url = session.upstream_url if session and session.upstream_url else query_params.get("url", "")
+                upstream_url = query_params.get("url") or (session.upstream_url if session else "")
 
                 if not upstream_url:
                     status_code = 400
@@ -1600,6 +1612,11 @@ class StreamProxyHandler(BaseHTTPRequestHandler):
                     self.end_headers()
                     if not is_head:
                         self.wfile.write(msg)
+                    return
+
+                if urlparse(upstream_url).scheme not in ("http", "https"):
+                    status_code = 400
+                    self.send_error(400, "Unsupported upstream url scheme")
                     return
 
                 up_headers = dict(session.upstream_headers) if session else {}
@@ -1903,8 +1920,6 @@ class BombardmentEngine:
             header_specs = [
                 ("T5.01", "video/mp4", "mp4_range_206", "MP4 with 206 Partial Content and DLNA streaming headers"),
                 ("T5.02", "video/mp2t", "ts_range_206", "TS with 206 Partial Content and DLNA streaming headers"),
-                ("T5.03", "video/mp2t", "ts_chunked_200", "TS with 200 OK and Transfer-Encoding chunked"),
-                ("T5.04", "video/mp2t", "ts_indefinite_200", "TS with 200 OK indefinite stream"),
                 ("T5.05", "application/octet-stream", "generic_206", "Generic octet-stream without DLNA headers"),
                 ("T5.06", "text/html", "html_splash_403", "Simulated 403 HTML splash error page (third-party site CDN)"),
                 ("T5.07", "video/mp4", "mp4_strict_features", "MP4 with strict contentFeatures.dlna.org header"),
@@ -1925,7 +1940,6 @@ class BombardmentEngine:
         if include_all or "thirdparty" in modes_set:
             thirdparty_specs = [
                 ("T6.01", "thirdparty_direct_mp4", "video/mp4", "Direct third-party MP4 without proxy (fails 403)"),
-                ("T6.02", "thirdparty_proxied_mp4", "video/mp4", "Proxied third-party MP4 with Referer/Origin headers"),
                 ("T6.03", "thirdparty_direct_hls", "application/vnd.apple.mpegurl", "Direct third-party HLS with Apple MIME (fails 714)"),
                 ("T6.04", "thirdparty_disguised_hls", "video/mp4", "Direct third-party HLS disguised as MP4 (demux fails)"),
                 ("T6.05", "thirdparty_proxied_hls_ts", "video/mp2t", "Proxied third-party HLS dynamically rewritten to TS chunks"),
@@ -1945,7 +1959,7 @@ class BombardmentEngine:
                 })
 
         if quick:
-            quick_ids = {"T1.01", "T1.02", "T1.11", "T2.02", "T3.01", "T3.02", "T4.01", "T4.02", "T5.01", "T6.02"}
+            quick_ids = {"T1.01", "T1.02", "T1.11", "T2.02", "T3.01", "T3.02", "T4.01", "T4.02", "T5.01"}
             cases = [c for c in cases if c["id"] in quick_ids]
 
         return cases
@@ -1973,15 +1987,6 @@ class BombardmentEngine:
                     dlna_headers_enabled=False
                 ))
                 media_url = f"{base}/proxy/stream?session={session_id}"
-            elif s_mode == "ts_chunked_200":
-                self.server.register_session(ProxySessionConfig(
-                    session_id=session_id,
-                    mock_response_code=200,
-                    mock_body=self.server.synthetic_ts_bytes,
-                    override_content_type="video/mp2t",
-                    dlna_headers_enabled=True
-                ))
-                media_url = f"{base}/proxy/stream?session={session_id}"
             elif s_mode == "generic_206":
                 self.server.register_session(ProxySessionConfig(
                     session_id=session_id,
@@ -2000,16 +2005,6 @@ class BombardmentEngine:
                     dlna_headers_enabled=False
                 ))
                 media_url = f"{base}/proxy/stream?session={session_id}"
-            elif c_model == "thirdparty_proxied_mp4":
-                self.server.register_session(ProxySessionConfig(
-                    session_id=session_id,
-                    mock_response_code=206,
-                    mock_body=self.server.synthetic_mp4_bytes,
-                    upstream_headers={"Referer": "https://videos.example/watch/123", "Origin": "https://videos.example"},
-                    override_content_type="video/mp4",
-                    dlna_headers_enabled=True
-                ))
-                media_url = f"{base}/proxy/stream?session={session_id}"
             elif c_model == "thirdparty_proxied_hls_ts":
                 media_url = f"{base}/synthetic/hls/master.m3u8"
             elif tc["mime"] in ("video/mp2t", "video/vnd.dlna.mpeg-tts", "video/mpeg"):
@@ -2020,6 +2015,10 @@ class BombardmentEngine:
                 media_url = f"{base}/synthetic/mp4?mime={quote(tc['mime'], safe='')}"
 
         pre_stop_res = self.client.stop()
+
+        # Para que la telemetría del caso no sea la de uno anterior
+        if self.server:
+            self.server.telemetry_logger.clear()
 
         set_res = self.client.set_av_transport_uri(
             media_url=media_url,
@@ -2196,15 +2195,6 @@ class BombardmentEngine:
                     lines.append(f"- **HTTP Telemetry**: {r['http_telemetry'].get('method')} {r['http_telemetry'].get('path')} | Status: {r['http_telemetry'].get('status_sent')} | Bytes: {r['http_telemetry'].get('bytes_transferred')}")
                 lines.append("")
 
-        lines.extend([
-            "## 3. Authoritative Architectural Conclusions",
-            "",
-            "1. **MIME Whitelist Boundary**: The TV firmware permits `video/mp4`, `video/mp2t`, `video/vnd.dlna.mpeg-tts`, `video/mpeg`, and `video/quicktime`. It fatally rejects `application/vnd.apple.mpegurl` and `application/x-mpegURL` with SOAP Fault 714.",
-            "2. **HLS Streaming Mechanics**: HLS manifests cannot be cast directly to the TV. They must be routed through the local proxy server, which rewrites segment paths and serves them as `video/mp2t` or progressive MP4.",
-            "3. **Anti-Hotlinking Reverse Proxy**: Web streams requiring `Referer` and `Origin` headers succeed when routed through `LocalStreamServer`, which injects headers into upstream CDN requests and serves compliant HTTP 206 responses to the TV.",
-            "4. **DLNA Header Compliance**: Media responses must include `transferMode.dlna.org: Streaming` and `Accept-Ranges: bytes` to enable playback without decoder stalls.",
-            ""
-        ])
         return "\n".join(lines)
 
     def generate_json_report(self) -> Dict[str, Any]:
@@ -2291,7 +2281,7 @@ def main():
     bombard_group.add_argument("--bombard-delay", type=float, default=2.0,
                                help="Delay between test iterations in seconds (default: 2.0s).")
     bombard_group.add_argument("--quick", action="store_true",
-                               help="Run reduced smoke bombardment matrix (10 essential test cases).")
+                               help="Run reduced smoke bombardment matrix (9 essential test cases).")
 
     # Header & Envelope Tweaks
     tweak_group = parser.add_argument_group("Header & Envelope Tweaks")

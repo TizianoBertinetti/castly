@@ -519,8 +519,15 @@ class TestDlnaClientWorkflows(unittest.TestCase):
         )
         self.assertTrue(success)
 
+        requests = [c.args[0] for c in mock_urlopen.call_args_list]
+        actions = [r.get_header("Soapaction").strip('"').split("#")[1] for r in requests]
+        self.assertEqual(actions, ["Stop", "SetAVTransportURI", "GetTransportInfo", "GetTransportInfo",
+                                   "Play", "GetTransportInfo", "GetPositionInfo"])
+        self.assertIn(b"http://example.com/video.mp4", requests[1].data)
+
+    @patch("time.sleep")
     @patch("urllib.request.urlopen")
-    def test_pre_stop_error_701_handled_benignly(self, mock_urlopen):
+    def test_pre_stop_error_701_handled_benignly(self, mock_urlopen, _sleep):
         # If TV returns HTTP 500 with Error 701 on Stop, it is considered benign and continues
         error_701_xml = b"""<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
   <s:Body><s:Fault><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>701</errorCode><errorDescription>Transition not available</errorDescription></UPnPError></detail></s:Fault></s:Body>
@@ -530,19 +537,19 @@ class TestDlnaClientWorkflows(unittest.TestCase):
             hdrs={}, fp=io.BytesIO(error_701_xml)
         )
 
-        ok_resp = _mock_http_response(
-            status=200,
-            body=b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SetAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/></s:Body></s:Envelope>'
-        )
+        def ok(body):
+            return _mock_http_response(body=(
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
+                f'{body}</s:Body></s:Envelope>').encode())
 
-        mock_urlopen.side_effect = [http_err, ok_resp]
+        stopped = "<r><CurrentTransportState>STOPPED</CurrentTransportState></r>"
+        # Stop (701), SetAVTransportURI, sondeo, Play, verificación (estado y posición)
+        mock_urlopen.side_effect = [http_err, ok("<r/>"), ok(stopped), ok("<r/>"), ok(stopped), ok("<r/>")]
 
         client = dlna_tester.DlnaClient(av_transport_url="http://tv/control")
-        stop_res = client.stop()
-        self.assertEqual(stop_res["error_code"], 701)
-
-        set_res = client.set_av_transport_uri("http://test.com/stream.mp4")
-        self.assertTrue(set_res["success"])
+        self.assertTrue(client.cast_stream("http://test.com/stream.mp4"))
+        second = mock_urlopen.call_args_list[1].args[0]
+        self.assertIn("SetAVTransportURI", second.get_header("Soapaction"))
 
     @patch("time.sleep")
     @patch("urllib.request.urlopen")
@@ -738,11 +745,25 @@ class TestAdversarialInputsStress(unittest.TestCase):
         self.assertIsNotNone(res_elem)
         self.assertEqual(res_elem.attrib.get("protocolInfo"), f"http-get:*:{mime_with_quotes}:*")
 
-    def test_xml_illegal_control_characters(self):
-        """Test behavior when strings contain XML 1.0 illegal characters."""
-        illegal_str = "Video Title \x00 with Null and \x08 backspace and \x1f unit sep"
-        escaped = dlna_tester.escape_xml(illegal_str)
-        self.assertIsInstance(escaped, str)
+
+class TestSetUriEnvelope(unittest.TestCase):
+    """Lo que set_av_transport_uri manda de verdad."""
+
+    @patch("urllib.request.urlopen")
+    def test_url_y_titulo_llegan_escapados(self, mock_urlopen):
+        mock_urlopen.return_value = _mock_http_response()
+        url, title = "http://tv/v.mp4?a=1&b=2", "Uno <dos> & tres"
+
+        dlna_tester.DlnaClient(av_transport_url="http://tv/control").set_av_transport_uri(url, title=title)
+
+        root = ET.fromstring(mock_urlopen.call_args.args[0].data)
+        self.assertEqual(root.find(".//CurrentURI").text, url)
+        didl = ET.fromstring(root.find(".//CurrentURIMetaData").text)
+        self.assertEqual(didl.find(".//{http://purl.org/dc/elements/1.1/}title").text, title)
+
+    def test_poll_sin_tiempo_no_explota(self):
+        client = dlna_tester.DlnaClient(av_transport_url="http://tv/control")
+        self.assertEqual(client.poll_transport_state(timeout=0), (False, "UNKNOWN"))
 
 
 class TestXmlParserResilienceStress(unittest.TestCase):
@@ -1548,6 +1569,11 @@ class TestLocalStreamServerEndpoints(unittest.TestCase):
     def test_api_telemetry_endpoint(self):
         _ = urllib.request.urlopen(f"{self.base_url}/synthetic/mp4", timeout=5).read()
 
+        # El servidor registra el evento después de responder
+        deadline = time.time() + 2
+        while not self.server.telemetry_logger.get_events() and time.time() < deadline:
+            time.sleep(0.01)
+
         tel_url = f"{self.base_url}/api/telemetry"
         with urllib.request.urlopen(tel_url, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
@@ -1592,6 +1618,43 @@ class TestReverseProxyWithHeaderInjection(unittest.TestCase):
             body = resp.read()
             self.assertEqual(len(body), 500)
             self.assertEqual(body, b"X" * 500)
+
+    def test_proxy_rechaza_esquemas_que_no_son_http(self):
+        for path in ("/proxy/stream", "/proxy/hls"):
+            for method in ("GET", "HEAD"):
+                req = urllib.request.Request(f"{self.base_url}{path}?url=file:///no/existe", method=method)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400, (path, method))
+
+    def test_url_de_la_consulta_gana_a_la_de_la_sesion(self):
+        self.server.register_session(dlna_tester.ProxySessionConfig(
+            session_id="s55", upstream_url="file:///la-de-la-sesion"))
+        for path in ("/proxy/stream", "/proxy/hls"):
+            url = f"{self.base_url}{path}?session=s55&url={self.base_url.replace(':', '%3A')}%2Fsynthetic%2Fhls%2Fmaster.m3u8"
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                self.assertIn(b"segment_0.ts", resp.read(), path)
+
+    def test_corte_del_origen_no_escribe_otra_respuesta(self):
+        upstream = _mock_http_response(headers={"Content-Type": "video/mp4"})
+        upstream.read.side_effect = [b"abc", TimeoutError("timed out")]
+        real_urlopen = urllib.request.urlopen
+
+        def fake(req, *args, **kwargs):
+            if "origen.invalid" in req.full_url and self.base_url not in req.full_url:
+                return upstream
+            return real_urlopen(req, *args, **kwargs)
+
+        with patch("urllib.request.urlopen", side_effect=fake):
+            url = f"{self.base_url}/proxy/stream?url=http%3A%2F%2Forigen.invalid%2Fv.mp4"
+            with urllib.request.urlopen(urllib.request.Request(url), timeout=5) as resp:
+                self.assertEqual(resp.read(), b"abc")
+        deadline = time.time() + 2
+        while not self.server.telemetry_logger.get_events() and time.time() < deadline:
+            time.sleep(0.01)
+        event = self.server.telemetry_logger.get_events()[-1]
+        self.assertEqual(event.status_code, 200)
+        self.assertIn("timed out", event.error_message)
 
     def test_proxy_stream_synthetic_head_fallback(self):
         class MockUpstreamHandler(BaseHTTPRequestHandler):
@@ -1643,7 +1706,7 @@ class TestBombardmentEngineSuites(unittest.TestCase):
         client = dlna_tester.DlnaClient(av_transport_url="http://tv/control")
         engine = dlna_tester.BombardmentEngine(client=client)
         cases = engine.build_test_cases(modes=["all"])
-        self.assertEqual(len(cases), 50)
+        self.assertEqual(len(cases), 47)
         suites = {c["suite"] for c in cases}
         self.assertEqual(len(suites), 6)
         self.assertIn("1_MIME_Permutations", suites)
@@ -1657,11 +1720,10 @@ class TestBombardmentEngineSuites(unittest.TestCase):
         client = dlna_tester.DlnaClient(av_transport_url="http://tv/control")
         engine = dlna_tester.BombardmentEngine(client=client)
         cases = engine.build_test_cases(quick=True)
-        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(cases), 9)
         tids = [c["id"] for c in cases]
         self.assertIn("T1.01", tids)
         self.assertIn("T1.11", tids)
-        self.assertIn("T6.02", tids)
 
     def test_run_test_case_mime_rejection(self):
         client = dlna_tester.DlnaClient(av_transport_url="http://tv/control")
@@ -1744,7 +1806,6 @@ class TestBombardmentEngineSuites(unittest.TestCase):
         self.assertIn("# DLNA Format & Protocol Bombardment Report", md)
         self.assertIn("STATE_PLAYBACK_ACTIVE", md)
         self.assertIn("STATE_MIME_REJECTED", md)
-        self.assertIn("Authoritative Architectural Conclusions", md)
 
         j_data = engine.generate_json_report()
         self.assertEqual(j_data["total_tests"], 2)
@@ -1843,7 +1904,7 @@ class TestChallengerRemediations(unittest.TestCase):
     def setUpClass(cls):
         cls.mock_upstream = MockUpstreamHttpServer()
         cls.mock_upstream.start()
-        cls.server = dlna_tester.LocalStreamServer(port=0)
+        cls.server = dlna_tester.LocalStreamServer(host="127.0.0.1", port=0, advertise_ip="127.0.0.1")
         cls.server.start()
         cls.base_url = cls.server.get_base_url()
 

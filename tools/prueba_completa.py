@@ -48,6 +48,10 @@ def main() -> int:
     subprocess.run([*adb, "root"], check=True, capture_output=True)
     subprocess.run([*adb, "wait-for-device"], check=True, timeout=60)
     subprocess.run([*adb, "shell", "ip", "addr", "add", DIRECCION, "dev", "lo"], capture_output=True)
+    # Se mira el estado y no el código del add: falla también si la dirección ya estaba
+    lo = subprocess.run([*adb, "shell", "ip", "addr", "show", "dev", "lo"], capture_output=True, text=True, check=True).stdout
+    if DIRECCION not in lo:
+        sys.exit(f"No pude agregar {DIRECCION} al emulador: usá una imagen «Google APIs», no «Play Store».")
     for apk in (APKS / "debug" / "app-debug.apk", APKS / "androidTest" / "debug" / "app-debug-androidTest.apk"):
         subprocess.run([*adb, "install", "-r", "-t", str(apk)], check=True, capture_output=True)
     resultado = subprocess.run(

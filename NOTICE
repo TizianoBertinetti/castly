@@ -53,4 +53,3 @@ No forman parte de los APK distribuidos al usuario final:
 - AndroidX Test JUnit (`androidx.test.ext:junit`, `androidTestImplementation`) — Apache-2.0
 - OkHttp MockWebServer y OkHttp TLS (`com.squareup.okhttp3:mockwebserver` y `okhttp-tls`, `testImplementation`) — Apache-2.0
 - KotlinX Coroutines Test (`testImplementation`) — Apache-2.0
-- Flask (`tools/requirements.txt`, opcional solo para `tools/simulador_tv.py`) — BSD-3-Clause
