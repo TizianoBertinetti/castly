@@ -163,6 +163,24 @@ fun HomeScreen(
     var recastChecking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    fun castDirectVideo(video: VideoUrl) {
+        if (recastChecking || recastPending != null || queueStartPending != null || directVideoPending != null) return
+        scope.launch {
+            recastChecking = true
+            try {
+                val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
+                if (device == null) {
+                    directVideoPending = video
+                } else {
+                    CastManager.startCast(device, video)
+                    onShowSnackbar("Enviando a ${device.friendlyName}")
+                }
+            } finally {
+                recastChecking = false
+            }
+        }
+    }
+
     val pickLocalVideo = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -194,7 +212,7 @@ fun HomeScreen(
                     )
                 }
                 uris.size == 1 -> {
-                    directVideoPending = validVideos.first()
+                    castDirectVideo(validVideos.first())
                 }
                 else -> {
                     val batch = CastQueue.addAll(validVideos)
@@ -203,24 +221,6 @@ fun HomeScreen(
                         showQueueSheet = true
                     }
                 }
-            }
-        }
-    }
-
-    fun castDirectVideo(video: VideoUrl) {
-        if (recastChecking || recastPending != null || queueStartPending != null || directVideoPending != null) return
-        scope.launch {
-            recastChecking = true
-            try {
-                val device = if (AppSettings.castToLastTv.value) withContext(Dispatchers.IO) { CastManager.lastTvIfReachable() } else null
-                if (device == null) {
-                    directVideoPending = video
-                } else {
-                    CastManager.startCast(device, video)
-                    onShowSnackbar("Enviando a ${device.friendlyName}")
-                }
-            } finally {
-                recastChecking = false
             }
         }
     }

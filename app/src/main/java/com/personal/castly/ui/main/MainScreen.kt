@@ -115,7 +115,7 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
     LaunchedEffect(castSession.isCasting, fitsPanel) {
         if (castSession.isCasting && fitsPanel && tour.step == null) showRemote = true
     }
-    val remoteDocked = fitsPanel && showRemote && castSession.isCasting
+    val remoteDocked = fitsPanel && showRemote && castSession.isCasting && tour.step == null
     val remote = @Composable {
         RemoteControlSheet(
             sessionState = castSession,

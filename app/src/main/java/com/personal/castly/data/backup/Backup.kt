@@ -69,7 +69,8 @@ internal data class BackupContent(
                     var count = 0
                     while (true) {
                         val entry = zip.nextEntry ?: break
-                        if (++count > MAX_ENTRIES) throw IOException(NOT_A_BACKUP)
+                        if (entry.isDirectory) continue
+                        if (++count > MAX_ENTRIES || !isKnown(entry.name)) throw IOException(NOT_A_BACKUP)
                         files[entry.name] = readBounded(zip)
                     }
                 }
@@ -91,6 +92,9 @@ internal data class BackupContent(
                 channels = rows(files[CHANNELS]).map { it[0] }.filter(::isWeb)
             )
         }
+
+        private fun isKnown(name: String) =
+            name in setOf(MARK, SITES, HISTORY, SERIES, CHANNELS, PLAYLISTS) || Regex("""listas/\d{1,2}\.m3u""").matches(name)
 
         private fun readBounded(input: InputStream): String {
             val out = ByteArrayOutputStream()

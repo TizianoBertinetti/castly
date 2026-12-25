@@ -48,6 +48,7 @@ import com.personal.castly.data.settings.AppSettings
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,11 +71,15 @@ fun SubtitleSearchDialog(videoTitle: String, onPicked: (uri: String, label: Stri
     var signingIn by remember { mutableStateOf(false) }
     var search by remember { mutableIntStateOf(1) }
 
-    fun run(action: suspend () -> Unit) {
-        if (busy) return
+    var job by remember { mutableStateOf<Job?>(null) }
+
+    fun run(replace: Boolean = false, action: suspend () -> Unit) {
+        if (busy && !replace) return
+        job?.cancel()
         busy = true
         problem = null
-        scope.launch {
+        job = scope.launch {
+            val mine = coroutineContext[Job]
             try {
                 action()
             } catch (e: OpenSubtitles.QuotaException) {
@@ -84,14 +89,16 @@ fun SubtitleSearchDialog(videoTitle: String, onPicked: (uri: String, label: Stri
                 problem = e.message?.takeIf { "OpenSubtitles" in it || "Demasiados" in it || "contraseña" in it || "subtítulo" in it }
                     ?: "No se pudo conectar con OpenSubtitles. Fijate que haya internet."
             } finally {
-                busy = false
+                // Una búsqueda reemplazada no apaga el aviso de la que la reemplazó
+                if (job === mine) busy = false
             }
         }
     }
 
     LaunchedEffect(search, languages) {
         if (text.isBlank()) return@LaunchedEffect
-        run { results = withContext(Dispatchers.IO) { service.search(SubtitleQuery.from(text), languages) } }
+        // Cambiar de idioma a mitad de una búsqueda la reemplaza
+        run(replace = true) { results = withContext(Dispatchers.IO) { service.search(SubtitleQuery.from(text), languages) } }
     }
 
     fun pick(found: FoundSubtitle) = run {

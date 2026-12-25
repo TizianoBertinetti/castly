@@ -3,6 +3,7 @@ package com.personal.castly.data.history
 import android.content.Context
 import android.util.Log
 import com.personal.castly.core.resolver.PageVideoResolver
+import com.personal.castly.data.backup.BackupContent
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,7 +186,10 @@ object CastHistory {
         ioExecutor.submit {}.get()
         return synchronized(this) {
             val current = _entries.value
-            val incoming = decode(text).filter { it.streamUrl.startsWith("http", ignoreCase = true) }
+            // La copia puede venir de otra persona: nada que no sea una dirección web llega al navegador
+            val incoming = decode(text).filter { BackupContent.isWeb(it.streamUrl) }.map { e ->
+                e.copy(pageUrl = e.pageUrl?.takeIf(BackupContent::isWeb), nextPage = e.nextPage?.takeIf(BackupContent::isWeb))
+            }
             val merged = ArrayList<CastHistoryEntry>()
             for (entry in (current + incoming).sortedByDescending { it.castAtMs }) {
                 if (merged.none { it.sameVideo(entry.pageUrl, entry.streamUrl) }) merged += entry

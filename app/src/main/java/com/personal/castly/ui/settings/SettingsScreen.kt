@@ -94,6 +94,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -209,6 +210,7 @@ fun SettingsScreen(
     var showHelpDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var showPausedSitesDialog by remember { mutableStateOf(false) }
+    var dataCleared by remember { mutableIntStateOf(0) }
 
     BalancedColumns(
         modifier = Modifier
@@ -426,7 +428,7 @@ fun SettingsScreen(
         }
 
 
-        val usedSites = remember { SiteHealth.mostUsed(MAX_SITES_SHOWN) }
+        val usedSites = remember(dataCleared) { SiteHealth.mostUsed(MAX_SITES_SHOWN) }
         if (usedSites.isNotEmpty()) SettingsGroup("Tus sitios más usados") {
             usedSites.forEachIndexed { i, site ->
                 if (i > 0) GroupDivider()
@@ -577,6 +579,7 @@ fun SettingsScreen(
             confirmButton = {
                 Button(onClick = {
                     clearBrowsingData(context)
+                    dataCleared++
                     showClearDialog = false
                     onShowSnackbar("Datos de navegación borrados")
                 }) { Text("Borrar") }

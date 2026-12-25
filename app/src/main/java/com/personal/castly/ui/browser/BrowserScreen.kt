@@ -201,6 +201,18 @@ private fun disposeTabHolder(holder: TabWebViewHolder) {
     }
 }
 
+/** La pausa vale para todos los WebView: si Android cerró los que había, la levanta uno pasajero. */
+private fun resumeTimers(context: android.content.Context, alive: WebView?) {
+    if (alive != null) {
+        alive.resumeTimers()
+    } else {
+        WebView(context).apply {
+            resumeTimers()
+            destroy()
+        }
+    }
+}
+
 @Composable
 fun BrowserScreen(
     initialUrl: String?,
@@ -209,7 +221,9 @@ fun BrowserScreen(
 ) {
     val context = LocalContext.current
     val initialTarget = remember(initialUrl) { initialUrl ?: AppSettings.searchEngine.value.homeUrl }
-    val ensuredInitialTabId = remember { viewModel.ensureInitialTab(initialTarget) }
+    // Si Android cerró la app en segundo plano, se vuelve a la página en la que estaba y no a la inicial
+    var savedActiveUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    val ensuredInitialTabId = remember { viewModel.ensureInitialTab(savedActiveUrl ?: initialTarget) }
 
     val tabs by viewModel.tabs.collectAsStateWithLifecycle()
     val activeTabId by viewModel.activeTabId.collectAsStateWithLifecycle()
@@ -271,7 +285,6 @@ fun BrowserScreen(
     val tabHolders = remember { mutableStateMapOf<String, TabWebViewHolder>() }
     val renderGenerations = remember { mutableStateMapOf<String, Int>() }
     val restoreUrls = remember { mutableStateMapOf<String, String>() }
-    var savedActiveUrl by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(uiState.currentUrl) {
         if (uiState.currentUrl.isNotBlank()) savedActiveUrl = uiState.currentUrl
     }
@@ -398,7 +411,6 @@ fun BrowserScreen(
                 tabHolders[resolvedTabId] = holder
                 val target = restoreUrls.remove(resolvedTabId)
                     ?: activeTabSummary?.url?.takeIf { it.isNotBlank() }
-                    ?: savedActiveUrl?.takeIf { resolvedTabId == ensuredInitialTabId }
                     ?: initialTarget
                 if (holder.webView.url == null) holder.webView.loadUrl(target)
             }
@@ -497,7 +509,7 @@ fun BrowserScreen(
                     if (timersPaused) {
                         val target = tabHolders[currentTabId]?.takeIf { !it.destroyedByRenderGone.get() }
                             ?: tabHolders.values.firstOrNull { !it.destroyedByRenderGone.get() }
-                        target?.webView?.resumeTimers()
+                        resumeTimers(context, target?.webView)
                         timersPaused = false
                         WebViewTimers.pausedByBrowser = false
                     }
@@ -515,7 +527,7 @@ fun BrowserScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (timersPaused) {
-                tabHolders.values.firstOrNull { !it.destroyedByRenderGone.get() }?.webView?.resumeTimers()
+                resumeTimers(context, tabHolders.values.firstOrNull { !it.destroyedByRenderGone.get() }?.webView)
                 timersPaused = false
                 WebViewTimers.pausedByBrowser = false
             }
@@ -579,7 +591,7 @@ fun BrowserScreen(
     LaunchedEffect(castSession.isCasting, fitsPanel) {
         if (castSession.isCasting && fitsPanel && tour.step == null) showRemoteSheet = true
     }
-    val remoteDocked = fitsPanel && showRemoteSheet && castSession.isCasting
+    val remoteDocked = fitsPanel && showRemoteSheet && castSession.isCasting && tour.step == null
 
     Column(
         modifier = Modifier

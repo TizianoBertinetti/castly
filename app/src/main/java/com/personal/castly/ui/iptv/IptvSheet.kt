@@ -377,7 +377,7 @@ fun IptvSheet(
                         val matchesGroup = when (selectedGroup) {
                             FILTER_ALL -> true
                             FILTER_FAVORITES -> ch.url in favoriteUrls
-                            else -> ch.group.equals(selectedGroup, ignoreCase = false)
+                            else -> ch.group?.trim() == selectedGroup
                         }
                         val matchesQuery = q.isEmpty() ||
                             ch.name.contains(q, ignoreCase = true) ||
