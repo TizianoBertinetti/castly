@@ -58,9 +58,15 @@ object HlsNativeProxy {
         fun of(segments: List<HlsSegment>): List<Long> {
             // Arranca en el número de origen: con un contador común queda igual, y nunca retrocede
             if (next == Long.MIN_VALUE) next = segments.firstOrNull()?.sequence ?: return emptyList()
-            return segments.map { seg -> numbers.getOrPut(seg.sequence) { next++ } }
+            val visible = segments.map { seg -> numbers.getOrPut(seg.sequence) { next++ } }
+            val oldest = visible.minOrNull() ?: return visible
+            numbers.values.removeAll { it < oldest - KEPT_BEHIND }
+            return visible
         }
     }
+
+    /** Segmentos que ya salieron del playlist en vivo y se siguen entregando, por si la TV viene atrasada. */
+    private const val KEPT_BEHIND = 60L
 
     private val VIDEO_SEG_REGEX = Regex("""^seg_(\d+)\.([a-z0-9]{1,5})$""")
     private val AUDIO_SEG_REGEX = Regex("""^aseg_(\d+)\.([a-z0-9]{1,5})$""")
@@ -116,6 +122,8 @@ object HlsNativeProxy {
         ).toInt().coerceAtLeast(1)
 
         val numbers = if (playlist.isLive) state.numbering(isAudio).of(visible) else visible.map { it.sequence }
+        // Un vivo de horas suma miles de segmentos que la TV ya no puede pedir
+        if (playlist.isLive) numbers.minOrNull()?.let { oldest -> segMap.keys.removeAll { it < oldest - KEPT_BEHIND } }
 
         return buildString {
             append("#EXTM3U\n")

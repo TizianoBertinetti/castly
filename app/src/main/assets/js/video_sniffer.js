@@ -312,8 +312,11 @@
     }
 
     /** Valor de una clave en un objeto de JSON o de JavaScript: "file": "x", file: 'x'. */
+    const fieldPatterns = {};
     function fieldOf(object, names) {
-        const match = object.match(new RegExp('(?:^|[{,\\s"\'])(?:' + names + ')["\']?\\s*:\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i'));
+        const pattern = fieldPatterns[names] || (fieldPatterns[names] =
+            new RegExp('(?:^|[{,\\s"\'])(?:' + names + ')["\']?\\s*:\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i'));
+        const match = object.match(pattern);
         return match ? (match[1] || match[2] || '') : '';
     }
 
@@ -468,6 +471,20 @@
         return step();
     }
 
+    /** El texto entero de una respuesta de la que ya se leyó el primer pedazo. */
+    function readRest(reader, first) {
+        const decoder = new TextDecoder('utf-8');
+        let text = decoder.decode(first, { stream: true });
+        function step() {
+            return reader.read().then(function(chunk) {
+                if (chunk.done) return text + decoder.decode();
+                text += decoder.decode(chunk.value, { stream: true });
+                return step();
+            });
+        }
+        return step();
+    }
+
     const origFetch = window.fetch;
     if (origFetch) {
         window.fetch = mask(function fetch(input, init) {
@@ -514,7 +531,6 @@
             return;
         }
         // Cualquier otra cosa (octet-stream, image/png, text/css...): mirar solo los primeros bytes
-        const whole = response.clone();
         const reader = response.clone().body.getReader();
         reader.read().then(function(chunk) {
             if (chunk && chunk.value) {
@@ -522,10 +538,9 @@
                     chunk.value.byteOffset, chunk.value.byteOffset + Math.min(chunk.value.byteLength, 4096)
                 );
                 if (bytesStartWithM3u(slice)) {
-                    whole.text().then(function(text) { reportHlsText(url, text); }).catch(function() { reportHlsResponse(url); });
-                    return reader.cancel();
+                    readRest(reader, chunk.value).then(function(text) { reportHlsText(url, text); }).catch(function() { reportHlsResponse(url); });
+                    return;
                 }
-                whole.body.cancel().catch(function() {});
                 if (bytesStartWithMpd(slice)) reportDashResponse(url);
                 else reportVttResponse(url, new TextDecoder().decode(slice));
             }

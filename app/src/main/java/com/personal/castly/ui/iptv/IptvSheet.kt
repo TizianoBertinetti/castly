@@ -306,7 +306,9 @@ private fun IptvSheetContent(
         }
     }
 
-    val filtered = remember(activePlaylist, state.searchQuery, state.selectedGroup, state.favoriteUrls) {
+    // La estrella de un canal solo cambia lo que se ve dentro de Favoritos
+    val favoritesShown = state.favoriteUrls.takeIf { state.selectedGroup == FILTER_FAVORITES }
+    val filtered = remember(activePlaylist, state.searchQuery, state.selectedGroup, favoritesShown) {
         val q = state.searchQuery.trim()
         activePlaylist?.channels.orEmpty().filter { ch ->
             val matchesGroup = when (state.selectedGroup) {

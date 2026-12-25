@@ -72,14 +72,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.personal.castly.cast.CastManager
-import com.personal.castly.cast.CastSessionState
 import com.personal.castly.core.sniffer.BrowserIdentity
 import com.personal.castly.core.sniffer.RequestLog
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.data.settings.AppSettings
-import com.personal.castly.ui.components.MiniPlayer
+import com.personal.castly.ui.components.CurrentCastPlayer
 import com.personal.castly.ui.components.REMOTE_PANEL_WIDTH
 import com.personal.castly.ui.components.fitsRemotePanel
+import com.personal.castly.ui.components.rememberIsCasting
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
 import com.personal.castly.ui.tour.LocalTour
@@ -136,7 +136,7 @@ private data class BrowserColumnState(
     val detectedVideoCount: Int,
     val resolving: Boolean,
     val checkingTv: Boolean,
-    val castSession: CastSessionState,
+    val isCasting: Boolean,
     val remoteDocked: Boolean,
     val diagnostics: Boolean,
     val adBlockEnabled: Boolean,
@@ -167,7 +167,7 @@ fun BrowserScreen(
     val resolving by viewModel.resolving.collectAsStateWithLifecycle()
     val checkingTv by viewModel.checkingTv.collectAsStateWithLifecycle()
     val askNotificationsThen = rememberNotificationPermissionRequester(context)
-    val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
+    val isCasting = rememberIsCasting()
     val castFailure by CastManager.failure.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val sheets = remember { BrowserSheetFlags() }
@@ -185,7 +185,7 @@ fun BrowserScreen(
         snapshot = BrowserSyncSnapshot(
             detectedVideosEmpty = detectedVideos.isEmpty(),
             hasDetectedVideo = detectedVideo != null,
-            isCasting = castSession.isCasting,
+            isCasting = isCasting,
             castFailure = castFailure,
             diagnostics = diagnostics,
             currentUrl = uiState.currentUrl
@@ -215,7 +215,7 @@ fun BrowserScreen(
 
     BrowserTabEffects(
         pool = pool,
-        active = ActiveTabContext(resolvedTabId, activeHolder, tabs, uiState, detectedVideo, castSession.isCasting),
+        active = ActiveTabContext(resolvedTabId, activeHolder, tabs, uiState, detectedVideo, isCasting),
         viewModel = viewModel,
         onClearFullscreen = { if (fullscreen.view != null) fullscreen.dismiss() },
         onResetFullscreenRefs = fullscreen::clearRefs
@@ -228,20 +228,20 @@ fun BrowserScreen(
 
     // En una tablet el control remoto queda fijo al lado de la página
     val fitsPanel = fitsRemotePanel()
-    LaunchedEffect(castSession.isCasting, fitsPanel) {
-        if (castSession.isCasting && fitsPanel && tour.step == null) sheets.showRemote = true
+    LaunchedEffect(isCasting, fitsPanel) {
+        if (isCasting && fitsPanel && tour.step == null) sheets.showRemote = true
     }
-    val remoteDocked = fitsPanel && sheets.showRemote && castSession.isCasting && tour.step == null
+    val remoteDocked = fitsPanel && sheets.showRemote && isCasting && tour.step == null
 
     val columnState = BrowserColumnState(
         resolvedTabId, activeHolder, activeRenderGen, uiState, isFavorite, tabs.size.coerceAtLeast(1),
-        desktopMode, detectedVideo, detectedVideos.size, resolving, checkingTv, castSession,
+        desktopMode, detectedVideo, detectedVideos.size, resolving, checkingTv, isCasting,
         remoteDocked, diagnostics, adBlockEnabled, adBlockPausedSites
     )
     BrowserContentColumn(columnState, sheets, viewModel, snackbarHostState, actionScope, askNotificationsThen, onNavigateUp)
     BrowserOverlays(
         sheets = sheets,
-        data = BrowserOverlayData(tabs, resolvedTabId, activeHolder, detectedVideo, detectedVideos, castSession, remoteDocked),
+        data = BrowserOverlayData(tabs, resolvedTabId, activeHolder, detectedVideo, detectedVideos, isCasting, remoteDocked),
         viewModel = viewModel,
         snackbarHostState = snackbarHostState,
         actionScope = actionScope,
@@ -365,11 +365,8 @@ private fun BrowserContentColumn(
             modifier = Modifier.weight(1f).fillMaxWidth()
         )
 
-        AnimatedVisibility(visible = state.castSession.isCasting && !state.remoteDocked) {
-            MiniPlayer(
-                sessionState = state.castSession,
-                onPlayPause = { if (state.castSession.isPlaying) CastManager.pause() else CastManager.play() },
-                onStop = { CastManager.stop() },
+        AnimatedVisibility(visible = state.isCasting && !state.remoteDocked) {
+            CurrentCastPlayer(
                 onClick = {
                     tour.onBarTapped()
                     sheets.showRemote = true
@@ -396,11 +393,11 @@ private fun BrowserContentColumn(
                 VideoDetectedDockedBar(
                     video = activeVideo,
                     videoCount = state.detectedVideoCount,
-                    isCasting = state.castSession.isCasting,
+                    isCasting = state.isCasting,
                     checkingTv = state.checkingTv,
                     onOpenVideos = { sheets.showDetectedVideos = true },
                     onCastOrQueue = {
-                        if (state.castSession.isCasting) {
+                        if (state.isCasting) {
                             viewModel.onAddToQueue(state.activeHolder.webView.title)
                         } else {
                             askNotificationsThen { viewModel.onCastButton(state.activeHolder.webView.title) }

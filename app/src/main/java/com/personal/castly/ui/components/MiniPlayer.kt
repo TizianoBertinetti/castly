@@ -24,6 +24,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,10 +36,35 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.castly.cast.CastManager
 import com.personal.castly.cast.CastSessionState
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
 import java.util.Locale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+/** Si hay un envío en curso. Cambia al empezar y al terminar, no cada segundo como el resto del estado. */
+@Composable
+fun rememberIsCasting(): Boolean {
+    val casting = remember { CastManager.sessionState.map { it.isCasting }.distinctUntilChanged() }
+    val now = remember { CastManager.sessionState.value.isCasting }
+    return casting.collectAsStateWithLifecycle(now).value
+}
+
+/** La cápsula del envío en curso: es la única que se redibuja con el reloj del video. */
+@Composable
+fun CurrentCastPlayer(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val session by CastManager.sessionState.collectAsStateWithLifecycle()
+    MiniPlayer(
+        sessionState = session,
+        onPlayPause = { if (session.isPlaying) CastManager.pause() else CastManager.play() },
+        onStop = { CastManager.stop() },
+        onClick = onClick,
+        modifier = modifier
+    )
+}
 
 /** Cápsula compacta con lo que se está casteando; al tocarla se abre el control remoto. */
 @Composable

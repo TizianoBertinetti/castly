@@ -16,9 +16,14 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -51,8 +56,8 @@ object FaviconStore {
 
     private var dir: File? = null
 
-    private val _version = MutableStateFlow(0)
-    val version: StateFlow<Int> = _version.asStateFlow()
+    /** Claves de los sitios cuyo ícono acaba de cambiar. */
+    private val changes = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     fun init(context: Context) {
         val target = File(context.applicationContext.filesDir, DIR_NAME)
@@ -67,9 +72,25 @@ object FaviconStore {
         synchronized(lock) { memoryCache.clear() }
     }
 
-    /** Devuelve el favicon ya guardado en RAM o disco para el dominio de [url]; null si todavía no existe. */
-    fun getCached(url: String?): Bitmap? {
+    /** El ícono si ya está en RAM: no toca el disco, se puede pedir desde la pantalla. */
+    fun peek(url: String?): Bitmap? {
         val key = hostKey(url) ?: return null
+        return synchronized(lock) { memoryCache[key] }
+    }
+
+    /** El ícono de un sitio, ahora y cada vez que cambie. Avisa solo a quien muestra ese sitio y lee fuera de la pantalla. */
+    fun iconOf(url: String?): Flow<Bitmap?> {
+        val key = hostKey(url) ?: return flowOf(null)
+        return changes.onSubscription { emit(key) }
+            .filter { it == key }
+            .map { cachedByKey(key) }
+            .flowOn(Dispatchers.IO)
+    }
+
+    /** Devuelve el favicon ya guardado en RAM o disco para el dominio de [url]; null si todavía no existe. */
+    fun getCached(url: String?): Bitmap? = hostKey(url)?.let(::cachedByKey)
+
+    private fun cachedByKey(key: String): Bitmap? {
         synchronized(lock) {
             memoryCache[key]?.let { return it }
         }
@@ -100,7 +121,7 @@ object FaviconStore {
             memoryCache[key] = normalized
         }
         failedHosts.remove(key)
-        _version.value = _version.value + 1
+        changes.tryEmit(key)
 
         val folder = synchronized(lock) { dir } ?: return
         ioExecutor.execute {

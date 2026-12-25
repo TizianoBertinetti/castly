@@ -146,6 +146,8 @@ open class VideoSnifferClient(
             }
         }
 
+        private val NUMERIC_LABEL = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
+
         /**
          * Lo que llega por el puente JS puede venir de cualquier frame, incluida la publicidad (S-2): se acepta
          * solo http(s) o ws(s) hacia Internet. Una dirección de la red local, del propio celular o un esquema
@@ -163,9 +165,8 @@ open class VideoSnifferClient(
             } else {
                 val rawHost = rawHostPart.substringBefore(':').lowercase().trimEnd('.')
                 if (rawHost.isEmpty()) return false
-                val numericLabel = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
                 val rawLabels = rawHost.split('.')
-                if (rawLabels.all { numericLabel.matches(it) }) {
+                if (rawLabels.all { NUMERIC_LABEL.matches(it) }) {
                     if (rawLabels.size != 4) return false // decimal/hex/shorthand (2130706433, 0x7f000001, 127.1)
                     for (label in rawLabels) {
                         if (label != "0" && label.startsWith('0')) return false // rechaza octal (0177.0.0.1)
@@ -190,8 +191,7 @@ open class VideoSnifferClient(
                 return addr !is java.net.Inet4Address && isPublicAddress(addr)
             }
             val labels = host.split('.')
-            val numericLabel = Regex("""^(?:0x[0-9a-f]+|\d+)$""")
-            if (labels.all { numericLabel.matches(it) }) {
+            if (labels.all { NUMERIC_LABEL.matches(it) }) {
                 if (labels.size != 4) return false
                 val octets = ByteArray(4)
                 for (i in 0 until 4) {
@@ -436,8 +436,9 @@ open class VideoSnifferClient(
 
         // ── Capa 2: Detección pasiva de video ──────────────────────────────
         val isAudio = url in audioSources
-        val isPublic = isPublicMediaUrl(url)
-        val isVideoRequest = request.method.equals("GET", ignoreCase = true) && !isAudio && url !in playlistParts && isVideoUrl(url) && isPublic
+        val canBeMedia = request.method.equals("GET", ignoreCase = true) && url !in playlistParts
+        // Lo público se mira al final: pasa por acá cada pedido de la página y casi ninguno es un video
+        val isVideoRequest = canBeMedia && !isAudio && isVideoUrl(url) && isPublicMediaUrl(url)
         RequestLog.add(RequestLog.Entry(System.currentTimeMillis(), url, source, detected = isVideoRequest, note = "audio de la página".takeIf { isAudio }))
 
         if (isVideoRequest) {
@@ -456,7 +457,7 @@ open class VideoSnifferClient(
             )
             onVideoDetected(videoUrl)
             // NO bloqueamos la petición — el player del sitio necesita cargar el video
-        } else if (request.method.equals("GET", ignoreCase = true) && url !in playlistParts && isSubtitleUrl(url) && isPublic) {
+        } else if (canBeMedia && isSubtitleUrl(url) && isPublicMediaUrl(url)) {
             onSubtitleDetected(SubtitleTrack(url))
         }
 

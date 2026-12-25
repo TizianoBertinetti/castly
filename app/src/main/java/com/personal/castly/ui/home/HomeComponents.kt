@@ -434,14 +434,11 @@ private val FALLBACK_AVATAR_COLORS = listOf(
 
 @Composable
 private fun SiteFaviconBadge(url: String, title: String) {
-    val faviconVersion by FaviconStore.version.collectAsStateWithLifecycle()
-    val cachedBitmap = remember(url, faviconVersion) { FaviconStore.getCached(url) }
-    LaunchedEffect(url) {
-        if (FaviconStore.getCached(url) == null) {
-            FaviconStore.fetchIfMissing(url)
-        }
-    }
+    val icon by remember(url) { FaviconStore.iconOf(url) }
+        .collectAsStateWithLifecycle(remember(url) { FaviconStore.peek(url) })
+    LaunchedEffect(url) { FaviconStore.fetchIfMissing(url) }
 
+    val cachedBitmap = icon
     if (cachedBitmap != null) {
         Box(
             modifier = Modifier

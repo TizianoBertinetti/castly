@@ -171,4 +171,16 @@ class HlsNativeProxyTest {
         assertEquals(listOf(500L, 501L, 502L), counter.of(listOf(segment(500), segment(501), segment(502))))
         assertEquals(listOf(501L, 502L, 503L), counter.of(listOf(segment(501), segment(502), segment(504))))
     }
+
+    @Test
+    fun `un vivo de horas no junta segmentos para siempre y sigue entregando los recientes`() {
+        val state = HlsNativeProxy.State()
+        for (from in 0L..5_000L) {
+            val window = (from until from + 6).map { HlsSegment("https://cdn/$it.ts", 2.0, it, null, null, false) }
+            HlsNativeProxy.renderMedia(HlsMediaPlaylist(2.0, from, window, endList = false, initSegmentUrl = null), 0.0, isAudio = false, state)
+        }
+        assertTrue("quedaron ${state.videoSegments.size}", state.videoSegments.size < 100)
+        // Una TV atrasada dos minutos todavía encuentra lo que pide
+        assertTrue((4_940L..5_005L).all { state.videoSegments.containsKey(it) })
+    }
 }

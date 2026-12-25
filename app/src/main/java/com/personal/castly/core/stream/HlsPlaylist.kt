@@ -310,10 +310,11 @@ object HlsPlaylist {
     fun sequenceIv(sequence: Long): ByteArray =
         ByteArray(16).also { iv -> for (i in 0 until 8) iv[15 - i] = (sequence ushr (8 * i)).toByte() }
 
+    private val ATTRIBUTE = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
+
     internal fun parseAttributes(attrs: String): Map<String, String> {
         val result = mutableMapOf<String, String>()
-        val regex = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
-        for (m in regex.findAll(attrs)) {
+        for (m in ATTRIBUTE.findAll(attrs)) {
             result[m.groupValues[1]] = m.groupValues[2].trim('"')
         }
         return result

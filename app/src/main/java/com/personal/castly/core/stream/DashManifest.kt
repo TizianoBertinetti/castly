@@ -225,8 +225,10 @@ object DashManifest {
         return out.toString()
     }
 
+    private val FORMAT_WIDTH = Regex("""^0?(\d+)d$""")
+
     private fun parseFormatWidth(spec: String): Int? {
-        val match = Regex("""^0?(\d+)d$""").matchEntire(spec) ?: return null
+        val match = FORMAT_WIDTH.matchEntire(spec) ?: return null
         return match.groupValues[1].toIntOrNull()?.coerceIn(1, 20)
     }
 

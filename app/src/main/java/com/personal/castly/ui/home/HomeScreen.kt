@@ -63,6 +63,7 @@ import com.personal.castly.ui.cast.CastQueueSheet
 import com.personal.castly.ui.cast.ScreenMirrorSheet
 import com.personal.castly.ui.cast.WebReceiverSheet
 import com.personal.castly.ui.components.MAX_CONTENT_WIDTH
+import com.personal.castly.ui.components.rememberIsCasting
 import com.personal.castly.ui.components.usesSideNavigation
 import com.personal.castly.ui.iptv.IptvSheet
 import com.personal.castly.ui.theme.Castly
@@ -88,19 +89,19 @@ fun HomeScreen(
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val recent by CastHistory.entries.collectAsStateWithLifecycle()
     val queue by CastQueue.items.collectAsStateWithLifecycle()
-    val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
+    val isCasting = rememberIsCasting()
     val webReceiverState by CastManager.webReceiverState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val dialogState = remember { HomeFavoriteDialogState() }
     val castState = remember(scope, onShowSnackbar) { HomeCastState(scope, onShowSnackbar) }
     val pickLocalVideo = rememberLocalVideoPicker(
-        isCasting = castSession.isCasting,
+        isCasting = isCasting,
         onCastSingle = castState::castDirectVideo,
         onShowSnackbar = onShowSnackbar,
         onOpenQueue = { castState.showQueueSheet = true }
     )
 
-    val contentState = HomeContentState(favorites, selectedCategory, recent, queue, castSession.isCasting, castState.recastChecking)
+    val contentState = HomeContentState(favorites, selectedCategory, recent, queue, isCasting, castState.recastChecking)
     val contentCallbacks = HomeContentCallbacks(
         onOpenUrl = onOpenUrl,
         onOpenQueue = { castState.showQueueSheet = true },
@@ -152,7 +153,7 @@ fun HomeScreen(
     }
 
     HomeFavoriteDialogs(dialogState = dialogState, viewModel = viewModel)
-    HomeCastSheets(castState = castState, isCasting = castSession.isCasting, queue = queue, onShowSnackbar = onShowSnackbar)
+    HomeCastSheets(castState = castState, isCasting = isCasting, queue = queue, onShowSnackbar = onShowSnackbar)
 }
 
 private class HomeFavoriteDialogState {

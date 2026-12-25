@@ -41,18 +41,23 @@ object DlnaController {
     private val sinks = ConcurrentHashMap<String, String>()
     private val workingMimeTypes = ConcurrentHashMap<String, String>()
 
+    private val ERROR_CODE = Regex("""<(?:\w+:)?errorCode(?:\s[^>]*)?>\s*(\d+)\s*</(?:\w+:)?errorCode>""")
+    private val XML_ENTITY = Regex("""&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""")
+    /** Un patrón por argumento: se leen varios por segundo mientras el TV reproduce. */
+    private val valuePatterns = ConcurrentHashMap<String, Regex>()
+
     data class SoapResponse(val httpCode: Int, val body: String) {
         val isOk: Boolean get() = httpCode in 200..299
         /** Código de error UPnP (701, 714, 716...) si el TV contestó con un SOAP Fault. */
         val upnpError: Int?
-            get() = Regex("""<(?:\w+:)?errorCode(?:\s[^>]*)?>\s*(\d+)\s*</(?:\w+:)?errorCode>""")
-                .find(body)?.groupValues?.get(1)?.toIntOrNull()
+            get() = ERROR_CODE.find(body)?.groupValues?.get(1)?.toIntOrNull()
         val errorDescription: String? get() = value("errorDescription")
 
         /** Valor de un argumento de salida, sin prefijo de namespace y desescapado. */
         fun value(name: String): String? =
-            Regex("""<(?:\w+:)?$name(?:\s[^>]*)?>(.*?)</(?:\w+:)?$name>""", RegexOption.DOT_MATCHES_ALL)
-                .find(body)?.groupValues?.get(1)?.let { unescapeXml(it).trim() }
+            valuePatterns.getOrPut(name) {
+                Regex("""<(?:\w+:)?$name(?:\s[^>]*)?>(.*?)</(?:\w+:)?$name>""", RegexOption.DOT_MATCHES_ALL)
+            }.find(body)?.groupValues?.get(1)?.let { unescapeXml(it).trim() }
     }
 
     sealed class CastResult {
@@ -92,7 +97,7 @@ object DlnaController {
 
     fun unescapeXml(text: String): String {
         if ('&' !in text) return text
-        return Regex("""&(#[xX][0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""").replace(text) { m ->
+        return XML_ENTITY.replace(text) { m ->
             when (val entity = m.groupValues[1]) {
                 "amp" -> "&"
                 "lt" -> "<"

@@ -57,8 +57,9 @@ import com.personal.castly.cast.CastManager
 import com.personal.castly.core.update.UpdateChecker
 import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.cast.RemoteControlSheet
-import com.personal.castly.ui.components.MiniPlayer
+import com.personal.castly.ui.components.CurrentCastPlayer
 import com.personal.castly.ui.components.fitsRemotePanel
+import com.personal.castly.ui.components.rememberIsCasting
 import com.personal.castly.ui.components.usesSideNavigation
 import com.personal.castly.ui.home.HomeScreen
 import com.personal.castly.ui.settings.SettingsScreen
@@ -90,10 +91,10 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
         if (tour.step in listOf(TourStep.WIFI, TourStep.SEARCH, TourStep.SOURCES)) tab = MainTab.INICIO
     }
     val newVersion by UpdateChecker.newVersion.collectAsStateWithLifecycle()
-    val castSession by CastManager.sessionState.collectAsStateWithLifecycle()
+    val isCasting = rememberIsCasting()
     val castFailure by CastManager.failure.collectAsStateWithLifecycle()
-    LaunchedEffect(castSession.isCasting) {
-        if (!castSession.isCasting) showRemote = false
+    LaunchedEffect(isCasting) {
+        if (!isCasting) showRemote = false
     }
     LaunchedEffect(castFailure) {
         if (castFailure != null) showRemote = false
@@ -112,13 +113,14 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
     val sideNavigation = usesSideNavigation()
     // En una tablet el control remoto queda fijo al costado
     val fitsPanel = fitsRemotePanel()
-    LaunchedEffect(castSession.isCasting, fitsPanel) {
-        if (castSession.isCasting && fitsPanel && tour.step == null) showRemote = true
+    LaunchedEffect(isCasting, fitsPanel) {
+        if (isCasting && fitsPanel && tour.step == null) showRemote = true
     }
-    val remoteDocked = fitsPanel && showRemote && castSession.isCasting && tour.step == null
+    val remoteDocked = fitsPanel && showRemote && isCasting && tour.step == null
     val remote = @Composable {
+        val session by CastManager.sessionState.collectAsStateWithLifecycle()
         RemoteControlSheet(
-            sessionState = castSession,
+            sessionState = session,
             onDismiss = { showRemote = false },
             onChangeTv = {
                 if (!remoteDocked) showRemote = false
@@ -164,11 +166,8 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 Column {
-                    AnimatedVisibility(visible = castSession.isCasting && !remoteDocked) {
-                        MiniPlayer(
-                            sessionState = castSession,
-                            onPlayPause = { if (castSession.isPlaying) CastManager.pause() else CastManager.play() },
-                            onStop = { CastManager.stop() },
+                    AnimatedVisibility(visible = isCasting && !remoteDocked) {
+                        CurrentCastPlayer(
                             onClick = {
                                 tour.onBarTapped()
                                 showRemote = true
@@ -225,13 +224,13 @@ fun MainScreen(onOpenUrl: (String?) -> Unit) {
         if (remoteDocked) remote()
     }
 
-    if (showRemote && castSession.isCasting && !remoteDocked) remote()
+    if (showRemote && isCasting && !remoteDocked) remote()
 
     if (showChangeTv) {
         CastDeviceSheet(
             title = "Cambiar TV",
             videoUrl = CastManager.currentCastVideo(),
-            pageTitle = castSession.videoTitle,
+            pageTitle = remember { CastManager.sessionState.value.videoTitle },
             onDeviceSelected = { deviceId, choice ->
                 val device = CastManager.getDevice(deviceId)
                 val video = CastManager.currentCastVideo()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,8 +23,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.cast.CastManager
-import com.personal.castly.cast.CastSessionState
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
 import com.personal.castly.data.settings.AppSettings
@@ -49,7 +50,7 @@ internal data class BrowserOverlayData(
     val activeHolder: TabWebViewHolder,
     val detectedVideo: VideoUrl?,
     val detectedVideos: List<VideoUrl>,
-    val castSession: CastSessionState,
+    val isCasting: Boolean,
     val remoteDocked: Boolean
 )
 
@@ -129,7 +130,7 @@ private fun BrowserCastOverlays(
         CastDeviceSheet(
             title = "Cambiar TV",
             videoUrl = CastManager.currentCastVideo(),
-            pageTitle = data.castSession.videoTitle,
+            pageTitle = remember { CastManager.sessionState.value.videoTitle },
             onDeviceSelected = { deviceId, choice ->
                 val device = CastManager.getDevice(deviceId)
                 val video = CastManager.currentCastVideo()
@@ -144,10 +145,11 @@ private fun BrowserCastOverlays(
     }
 
     // Si el cast falla o termina, no queda nada que controlar (como en MainScreen)
-    if (sheets.showRemote && data.castSession.isCasting) {
+    if (sheets.showRemote && data.isCasting) {
         val remote = @Composable {
+            val session by CastManager.sessionState.collectAsStateWithLifecycle()
             RemoteControlSheet(
-                sessionState = data.castSession,
+                sessionState = session,
                 onDismiss = { sheets.showRemote = false },
                 onChangeTv = {
                     if (!data.remoteDocked) sheets.showRemote = false
