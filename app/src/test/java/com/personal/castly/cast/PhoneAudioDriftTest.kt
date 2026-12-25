@@ -61,4 +61,11 @@ class PhoneAudioDriftTest {
         assertEquals("+1 s", PhoneAudioDrift.formatOffset(1_000L))
         assertEquals("-1.5 s", PhoneAudioDrift.formatOffset(-1_500L))
     }
+
+    @Test
+    fun `la posicion se proyecta hasta 10 s desde la ultima consulta`() {
+        fun at(elapsed: Long) = PhoneAudioDrift.computeTargetPositionMs(10_000L, 60_000L, 0L, elapsed, tvPlaying = true)
+        assertEquals(15_000L, at(5_000L))
+        assertEquals(20_000L, at(30_000L))
+    }
 }

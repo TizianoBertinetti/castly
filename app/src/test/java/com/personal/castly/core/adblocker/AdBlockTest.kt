@@ -149,6 +149,7 @@ class AdBlockTest {
         val hosts = BlocklistParser.parseFile(real)
         val ms = (System.nanoTime() - start) / 1_000_000
         println("HaGeZi Pro: ${hosts.size} dominios en $ms ms")
+        assertTrue("cargar la lista tardó $ms ms", ms < 10_000)
         assertTrue(hosts.size > 100_000)
         listOf("adsterra.com", "popads.net", "profitabledisplaynetwork.com").forEach { assertTrue(it, it in hosts) }
         listOf("google.com", "youtube.com", "cloudflare.com", "jsdelivr.net", "akamaized.net").forEach {

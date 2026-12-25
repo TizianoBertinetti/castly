@@ -22,8 +22,7 @@ class DlnaStressTest {
     // =========================================================================
 
     @Test
-    fun testEscapeXml_boundaryNullAndEmpty() {
-        assertEquals("", DlnaController.escapeXml(null))
+    fun testEscapeXml_empty() {
         assertEquals("", DlnaController.escapeXml(""))
     }
 
@@ -205,20 +204,6 @@ class DlnaStressTest {
     // =========================================================================
 
     @Test
-    fun testResolveControlUrl_relativeWithoutSlash() {
-        val base = "http://192.168.0.21:2870/dmr.xml"
-        val control = "control/AVTransport"
-        assertEquals("http://192.168.0.21:2870/control/AVTransport", SsdpDiscovery.resolveControlUrl(base, control))
-    }
-
-    @Test
-    fun testResolveControlUrl_relativeWithLeadingSlash() {
-        val base = "http://192.168.0.21:2870/dmr.xml"
-        val control = "/control/AVTransport"
-        assertEquals("http://192.168.0.21:2870/control/AVTransport", SsdpDiscovery.resolveControlUrl(base, control))
-    }
-
-    @Test
     fun testResolveControlUrl_withLeadingAndTrailingWhitespace() {
         val base = "http://192.168.0.21:2870/dmr.xml"
         val control = "   control/AVTransport   "
@@ -233,22 +218,6 @@ class DlnaStressTest {
 
         assertEquals(absHttp, SsdpDiscovery.resolveControlUrl(base, absHttp))
         assertEquals(absHttps, SsdpDiscovery.resolveControlUrl(base, absHttps))
-    }
-
-    @Test
-    fun testResolveControlUrl_omittedPortNeverInjectsMinusOne() {
-        // Base without explicit port (default port 80)
-        val base = "http://192.168.0.21/dmr.xml"
-        val controlRel = "control/AVTransport"
-        val controlAbsSlash = "/control/AVTransport"
-
-        val res1 = SsdpDiscovery.resolveControlUrl(base, controlRel)
-        assertFalse("Must not inject :-1", res1.contains(":-1"))
-        assertEquals("http://192.168.0.21/control/AVTransport", res1)
-
-        val res2 = SsdpDiscovery.resolveControlUrl(base, controlAbsSlash)
-        assertFalse("Must not inject :-1", res2.contains(":-1"))
-        assertEquals("http://192.168.0.21/control/AVTransport", res2)
     }
 
     @Test

@@ -112,7 +112,7 @@ object MediaStreamServer {
     /** Tope de headers por pedido: un pedido con miles no llena la memoria (N-H3). */
     private const val MAX_HEADERS = 100
     private const val ACCEPT_RETRY_MS = 200L
-    private const val WEBSOCKET_DIRECT_WAIT_MS = 6_000L
+    internal var websocketDirectWaitMs = 6_000L
     private const val WEBSOCKET_RELAY_WAIT_MS = 10_000L
     private const val SCREEN_MIRROR_WAIT_MS = 6_000L
     private const val SCREEN_MIRROR_SOURCE = "castly://screen-mirror"
@@ -170,6 +170,9 @@ object MediaStreamServer {
         ON_ANDROID && e.message.orEmpty().let { "ECONNABORTED" in it || "Software caused connection abort" in it }
     }
     private val ON_ANDROID = System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
+
+    /** De dónde viene un pedido; las pruebas lo cambian porque desde la PC todo llega por loopback. */
+    internal var remoteAddressOf: (Socket) -> InetAddress? = { it.inetAddress }
 
     lateinit var upstream: UpstreamClient
         private set
@@ -520,8 +523,9 @@ object MediaStreamServer {
         var end = "terminó"
         try {
             socket.use { s ->
-                val own = isOwnAddress(s.inetAddress)
-                val remoteIp = s.inetAddress?.hostAddress
+                val address = remoteAddressOf(s)
+                val own = isOwnAddress(address)
+                val remoteIp = address?.hostAddress
                 if (!isAllowed(remoteIp, own) && !WebReceiverHub.isActive()) {
                     Log.w(TAG, "Pedido rechazado de $remoteIp: no es el TV elegido ($allowedClient)")
                     end = "rechazado: no es el TV elegido"
@@ -1170,8 +1174,8 @@ object MediaStreamServer {
      */
     private fun openWebSocket(session: Session, cancelled: AtomicBoolean): InputStream {
         val direct = WebSocketSource.open(upstream, session.sourceUrl, session.headers, cancelled = cancelled)
-        if (direct.awaitData(WEBSOCKET_DIRECT_WAIT_MS, cancelled)) return direct
-        val why = direct.failure ?: "no mandó nada en ${WEBSOCKET_DIRECT_WAIT_MS / 1000} s"
+        if (direct.awaitData(websocketDirectWaitMs, cancelled)) return direct
+        val why = direct.failure ?: "no mandó nada en ${websocketDirectWaitMs / 1000} s"
         direct.close()
         if (cancelled.get()) throw SourceFailed("cancelado")
         Log.w(TAG, "WebSocket propio sin datos ($why): se pide a la página")

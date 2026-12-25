@@ -16,7 +16,7 @@ import kotlin.concurrent.thread
  */
 class FakeRenderer(address: InetAddress = InetAddress.getLoopbackAddress()) : AutoCloseable {
 
-    data class Call(val path: String, val action: String, val body: String, val atMs: Long = System.currentTimeMillis())
+    data class Call(val path: String, val action: String, val body: String, val atMs: Long = System.currentTimeMillis(), val soapAction: String = "")
 
     /** Tipos MIME que el TV rechaza en SetAVTransportURI (714). */
     @Volatile var rejectedMimeTypes: Set<String> = emptySet()
@@ -76,7 +76,7 @@ class FakeRenderer(address: InetAddress = InetAddress.getLoopbackAddress()) : Au
         val length = headers["content-length"]?.toIntOrNull() ?: 0
         val body = String(ByteArray(length).also { DataInputStream(input).readFully(it) }, Charsets.UTF_8)
         val action = headers["soapaction"].orEmpty().trim('"').substringAfter('#')
-        calls += Call(path, action, body)
+        calls += Call(path, action, body, soapAction = headers["soapaction"].orEmpty())
 
         val (status, payload) = if (path == "/dmr") 200 to description() else if (path !in setOf("/avt", "/rc", "/cm")) 404 to "" else respond(action, body)
         val bytes = payload.toByteArray(Charsets.UTF_8)

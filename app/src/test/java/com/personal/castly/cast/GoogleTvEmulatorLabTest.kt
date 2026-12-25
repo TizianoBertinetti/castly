@@ -9,7 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.net.Socket
 
 /**
  * Laboratorio contra el **emulador de Google TV** de Android Studio (imagen `google-tv`, trae el receptor
@@ -95,13 +94,5 @@ class GoogleTvEmulatorLabTest {
             MediaStreamServer.stop()
             cdn.close()
         }
-    }
-
-    @Test
-    fun `el emulador no tiene control remoto Android TV`() {
-        assumeTrue("sin -Dcastly.gtv", target != null)
-        // Dato del laboratorio (dic 2026): la imagen google-tv API 36 no levanta el 6466/6467.
-        val open = runCatching { Socket(target!!.first, 16466).close(); true }.getOrDefault(false)
-        println("Puerto de control remoto reenviado abierto: $open")
     }
 }

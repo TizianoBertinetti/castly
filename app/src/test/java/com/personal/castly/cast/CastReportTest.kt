@@ -321,4 +321,15 @@ class CastReportTest {
         assertFalse("No debe culpar un corte previo ya recuperado: ${diagnosis.title}", "celular" in diagnosis.title.lowercase())
         assertFalse("No debe atribuirlo a batería/red de pantalla apagada: ${diagnosis.advice}", "pantalla apagada" in diagnosis.advice.lowercase())
     }
+
+    @Test
+    fun phoneDropIsSeenAfterTheStoredConnections() {
+        val report = castedReport()
+        report.tvState("PLAYING", "OK", 1_000)
+        repeat(30) { report.stats.connect("GET", null, "TV").finish("terminó") }
+        now += 60_000
+        report.stats.connect("GET", null, "TV").finish("${MediaStreamServer.PHONE_NETWORK_DROP} (Software caused connection abort)")
+        report.finish(PlaybackWatcher.STOPPED_ON_TV)
+        assertTrue(report.failed)
+    }
 }

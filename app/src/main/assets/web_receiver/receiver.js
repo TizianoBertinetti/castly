@@ -62,6 +62,7 @@
   var trackEl = null;
   var endedHandled = false;
   var mirrorRetries = 0;
+  var mirrorRetryAt = 0;
   var mirrorRetryTimer = null;
   var fatalError = null;
   var isBuffering = false;
@@ -533,8 +534,11 @@
 
     created.on(window.mpegts.Events.ERROR, function (errType, errDetail, errInfo) {
       if (player !== created || !currentLoad) return;
+      // El tope es para fallas seguidas: un error aislado mucho después arranca la cuenta de nuevo
+      if (Date.now() - mirrorRetryAt > 30000) mirrorRetries = 0;
       if (currentLoad.isScreenMirror && errType === window.mpegts.ErrorTypes.MEDIA_ERROR && mirrorRetries < 3) {
         mirrorRetries++;
+        mirrorRetryAt = Date.now();
         isBuffering = true;
         spinner.classList.remove("hidden");
         spinnerText.textContent = "Ajustando pantalla…";

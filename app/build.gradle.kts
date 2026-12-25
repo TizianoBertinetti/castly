@@ -174,6 +174,11 @@ android {
     }
 }
 
+// -Dcastly.gtv llega a Gradle, no a la JVM de las pruebas: sin esto el laboratorio se saltea en verde
+tasks.withType<Test>().configureEach {
+    System.getProperty("castly.gtv")?.let { systemProperty("castly.gtv", it) }
+}
+
 dependencies {
     // Core
     implementation(libs.androidx.core.ktx)

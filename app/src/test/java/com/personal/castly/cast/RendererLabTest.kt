@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -135,6 +136,7 @@ class RendererLabTest {
             delay(1_000)
         }
         note("cdn-trabado", "Terminó a los ${stoppedAt?.div(1000) ?: "—"} s (el CDN se traba en el segundo 10 del video y ~31 s)")
+        assertNotEquals("el TV dejó de contestar", "SIN RESPUESTA", last)
         assertTrue("el TV abandonó durante la traba (a los ${stoppedAt?.div(1000)} s)", stoppedAt == null || stoppedAt >= 33_000)
     }
 
@@ -192,6 +194,7 @@ class RendererLabTest {
                 }
                 note(case, if (stoppedAt == null) "Siguió reproduciendo hasta el final de la prueba (90 s)" else "Se cortó a los ${stoppedAt / 1000} s")
                 DlnaController.stop(device)
+                assertNotEquals("el TV dejó de contestar", "SIN RESPUESTA", last)
                 assertEquals("el TV abandonó el vivo a los ${stoppedAt?.div(1000)} s", null, stoppedAt)
             } finally {
                 MediaStreamServer.stop()

@@ -154,6 +154,16 @@ class WebReceiverServerIntegrationTest {
         assertTrue(vttResp.bodyText.contains("00:00:01.000 --> 00:00:02.500"))
         assertTrue(vttResp.bodyText.contains("Hola Web"))
 
+        // S-1 en serio: con el receptor web activo entra cualquier IP, pero el video sigue siendo solo del TV
+        val realAddress = MediaStreamServer.remoteAddressOf
+        MediaStreamServer.remoteAddressOf = { InetAddress.getByName("203.0.113.7") }
+        try {
+            assertEquals(403, rawHttp("GET", "/${tracked.id}/video.mp4").code)
+            assertEquals(403, rawHttp("GET", "/${tracked.id}/sub.vtt").code)
+        } finally {
+            MediaStreamServer.remoteAddressOf = realAddress
+        }
+
         // 6. Disconnect cierra la sesión y el siguiente poll devuelve 401
         val discResp = rawHttp("POST", "/tv/disconnect?token=$token", body = "")
         assertEquals(200, discResp.code)

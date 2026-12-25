@@ -195,4 +195,28 @@ class M3uPlaylistTest {
         assertEquals("Lista Lazy", IptvStore.playlists.value.first().name)
         assertTrue("https://cdn.ejemplo.net/lazy.m3u8" in IptvStore.favoriteUrls.value)
     }
+
+    @Test
+    fun guardaLaUrlFinalParaLasRutasRelativasAlReabrir() {
+        val dir = Files.createTempDirectory("iptv").toFile().also { tempDir = it }
+        IptvStore.initForTest(dir)
+        val res = IptvStore.importFromUrl("https://listas.ejemplo.net/tv.m3u", "Redirigida") { _ ->
+            "#EXTM3U\n#EXTINF:-1,Uno\ncanales/uno.m3u8\n" to "https://cdn.otro.example/x/tv.m3u"
+        }
+        assertTrue(res is IptvStore.ImportResult.Success)
+        IptvStore.flushForTest()
+        IptvStore.initForTest(dir)
+        assertEquals("https://cdn.otro.example/x/canales/uno.m3u8", IptvStore.playlists.value.single().channels.single().url)
+    }
+
+    @Test
+    fun dosListasLocalesConElMismoNombreYDistintoContenidoEntranLasDos() {
+        val dir = Files.createTempDirectory("iptv").toFile().also { tempDir = it }
+        IptvStore.initForTest(dir)
+        fun saved(channel: String) = IptvStore.Saved("playlist.m3u", null, "#EXTM3U\n#EXTINF:-1,$channel\nhttps://cdn.ejemplo.net/$channel.m3u8\n")
+        assertEquals(1, IptvStore.merge(listOf(saved("uno"))))
+        assertEquals(1, IptvStore.merge(listOf(saved("dos"))))
+        assertEquals("la misma no se duplica", 0, IptvStore.merge(listOf(saved("dos"))))
+        assertEquals(2, IptvStore.playlists.value.size)
+    }
 }

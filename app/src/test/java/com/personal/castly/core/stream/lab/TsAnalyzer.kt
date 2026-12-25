@@ -60,6 +60,8 @@ object TsAnalyzer {
         var syncErrors = 0
         val lastCc = HashMap<Int, Int>()
         val ccErrors = HashMap<Int, Int>()
+        val lastAt = HashMap<Int, Int>()
+        val duplicated = HashSet<Int>()
         var pmtPid = -1
         val tracks = LinkedHashMap<Int, Track>()
         val first = HashMap<Int, Double>()
@@ -94,10 +96,15 @@ object TsAnalyzer {
 
             if (pid != 0x1FFF && hasPayload) {
                 val prev = lastCc[pid]
-                if (prev != null && !discontinuity && cc != (prev + 1) % 16 && cc != prev) {
+                // Repetir el contador vale una sola vez y con el paquete idéntico (duplicado legítimo)
+                val repeated = prev == cc && pid !in duplicated &&
+                    (0 until PACKET).all { data[lastAt.getValue(pid) + it] == data[i + it] }
+                if (repeated) duplicated += pid else duplicated -= pid
+                if (prev != null && !discontinuity && !repeated && cc != (prev + 1) % 16) {
                     ccErrors[pid] = (ccErrors[pid] ?: 0) + 1
                 }
                 lastCc[pid] = cc
+                lastAt[pid] = i
             }
 
             if (hasPayload && pusi) {

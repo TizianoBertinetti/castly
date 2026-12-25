@@ -134,4 +134,27 @@ class HlsNativeProxyTest {
         assertEquals("audio/aac", HlsNativeProxy.mimeForSegmentExtension("aac"))
         assertEquals("audio/mpeg", HlsNativeProxy.mimeForSegmentExtension("mp3"))
     }
+
+    @Test
+    fun `renderMedia numera de a uno un vivo cuyas secuencias son horas`() {
+        fun live(from: Int) = HlsMediaPlaylist(
+            targetDurationSec = 4.0,
+            mediaSequence = 0L,
+            segments = (from until from + 3).map {
+                HlsSegment("https://cdn/$it.m4s", 4.0, 1_700_000_000_000L + it * 4_000L, null, null, false)
+            },
+            endList = false,
+            initSegmentUrl = null
+        )
+        val state = HlsNativeProxy.State()
+        fun render(from: Int): Pair<Long, List<Long>> {
+            val text = HlsNativeProxy.renderMedia(live(from), 0.0, isAudio = false, state = state)
+            val first = Regex("#EXT-X-MEDIA-SEQUENCE:(\\d+)").find(text)!!.groupValues[1].toLong()
+            return first to Regex("seg_(\\d+)\\.").findAll(text).map { it.groupValues[1].toLong() }.toList()
+        }
+        assertEquals(0L to listOf(0L, 1L, 2L), render(0))
+        // Al recargar, la ventana avanza uno y los que quedan conservan su número
+        assertEquals(1L to listOf(1L, 2L, 3L), render(1))
+        assertEquals("https://cdn/3.m4s", state.videoSegments[3L]?.url)
+    }
 }

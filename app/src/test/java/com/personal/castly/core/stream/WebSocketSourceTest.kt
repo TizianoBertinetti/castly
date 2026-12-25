@@ -191,7 +191,8 @@ class WebSocketSourceTest {
     @Test
     fun failSucceedsEvenWhenQueueIsFull() {
         val stream = ByteQueueStream(500)
-        repeat(2_200) { stream.offer(tsPackets(1, it)) }
+        // Más de 16 MiB: la cola se llena y descarta
+        repeat(100) { stream.offer(tsPackets(1_000, it)) }
         stream.fail("corte por servidor")
         while (true) {
             try {
@@ -228,10 +229,13 @@ class WebSocketSourceTest {
         val elapsed = System.currentTimeMillis() - start
         assertTrue("awaitData tardó $elapsed ms en cancelar", elapsed < 1_000)
 
-        // End-to-end: si se cancela el stream mientras el WS directo espera datos, nunca abre PageRelay
+        // End-to-end: si se cancela el stream mientras el WS directo espera datos, nunca abre PageRelay.
+        // Abrir un relay reemplaza al anterior: el centinela delata incluso uno abierto y cerrado enseguida
+        val directWait = MediaStreamServer.websocketDirectWaitMs
+        MediaStreamServer.websocketDirectWaitMs = 600
+        val sentinelUrl = "ws://centinela.example/live"
+        val sentinel = PageRelay.open(sentinelUrl)
         site.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
-        var relayed = false
-        MediaStreamServer.onPageRelay = { relayed = true }
         val wsTarget = "ws://127.0.0.1:${site.port}/live?tok=cancel"
         val session = MediaStreamServer.prepareWebSocket(wsTarget, emptyMap())
         val socket = Socket("127.0.0.1", port).apply {
@@ -245,10 +249,11 @@ class WebSocketSourceTest {
         Thread.sleep(150)
         MediaStreamServer.cancelActiveStreams()
         socket.close()
-        Thread.sleep(150)
-        assertFalse(relayed)
+        Thread.sleep(900) // ya pasó la espera directa
         assertFalse(PageRelay.isWanted(wsTarget))
-        MediaStreamServer.onPageRelay = null
+        assertTrue("se abrió el relay de la página", PageRelay.isWanted(sentinelUrl))
+        sentinel.close()
+        MediaStreamServer.websocketDirectWaitMs = directWait
     }
 
     @Test
@@ -262,11 +267,11 @@ class WebSocketSourceTest {
             stream.offer(combined.copyOfRange(pos, end))
             pos = end
         }
-        // Más 2_200 mensajes chicos (desborde de cola): lo que sobrevive sigue alineado a 188 B con 0x47
-        repeat(2_200) {
-            val frame = tsPackets(1, (it % 250) + 1)
-            stream.offer(frame.copyOfRange(0, 94))
-            stream.offer(frame.copyOfRange(94, 188))
+        // Más de 16 MiB en mensajes partidos (desborde de cola): se pierde lo más viejo y sigue alineado
+        repeat(100) {
+            val block = tsPackets(1_000, it + 10)
+            stream.offer(block.copyOfRange(0, 94_001))
+            stream.offer(block.copyOfRange(94_001, block.size))
         }
         stream.fail("fin")
         val collected = ByteArrayOutputStream()
@@ -281,7 +286,9 @@ class WebSocketSourceTest {
             }
         }
         val bytes = collected.toByteArray()
-        assertTrue(bytes.size >= 188)
+        assertTrue("la cola no respeta el tope: ${bytes.size}", bytes.size in 188..16 * 1024 * 1024)
+        assertTrue("no descartó lo más viejo", bytes[1] > 10)
+        assertEquals("lo último se conserva", 109.toByte(), bytes.last())
         assertEquals(0, bytes.size % 188)
         for (i in bytes.indices step 188) assertEquals(0x47.toByte(), bytes[i])
 
@@ -296,5 +303,14 @@ class WebSocketSourceTest {
         assertTrue(newStream.awaitData(100))
         oldStream.close()
         newStream.close()
+    }
+
+    @Test
+    fun aLongFirstMessageIsNotTrimmedBeforeLookingForTheStart() {
+        val stream = ByteQueueStream(1_000)
+        val packets = tsPackets(20, 3)
+        stream.offer(byteArrayOf(1, 2, 3) + packets)
+        stream.fail("fin")
+        assertArrayEquals(packets, stream.readNBytes(packets.size))
     }
 }

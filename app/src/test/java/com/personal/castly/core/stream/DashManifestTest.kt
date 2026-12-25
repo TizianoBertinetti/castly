@@ -320,4 +320,37 @@ class DashManifestTest {
         ((v ushr 8) and 0xFF).toByte(),
         (v and 0xFF).toByte()
     )
+
+    @Test
+    fun `avisos sin DRM con la pelicula protegida no se mandan`() {
+        val mpd = """
+            <MPD type="static" mediaPresentationDuration="PT64S">
+              <Period duration="PT4S">
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <SegmentTemplate timescale="1" duration="4" media="ad${'$'}Number${'$'}.m4s"/>
+                  <Representation id="ad" bandwidth="1000000" height="720" codecs="avc1.4d401f"/>
+                </AdaptationSet>
+              </Period>
+              <Period duration="PT60S">
+                <AdaptationSet contentType="video" mimeType="video/mp4">
+                  <ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>
+                  <SegmentTemplate timescale="1" duration="4" media="m${'$'}Number${'$'}.m4s"/>
+                  <Representation id="main" bandwidth="2000000" height="720" codecs="avc1.4d401f"/>
+                </AdaptationSet>
+              </Period>
+            </MPD>
+        """.trimIndent()
+        val error = runCatching {
+            DashManifest.selectAndBuild(DashManifest.parse(mpd, "https://cdn.example.com/a.mpd")) { _, _ -> ByteArray(0) }
+        }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty(), "DRM" in error?.message.orEmpty())
+    }
+
+    @Test
+    fun `resolveUrl acepta nombres con barra vertical o corchetes`() {
+        for (name in listOf("video|720.m4s", "video[hd].m4s")) {
+            val url = DashManifest.resolveUrl("https://cdn.example.com/a/m.mpd", name)
+            assertTrue(url, url.startsWith("https://cdn.example.com/a/video"))
+        }
+    }
 }

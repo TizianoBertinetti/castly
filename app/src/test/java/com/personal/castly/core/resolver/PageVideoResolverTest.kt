@@ -102,4 +102,12 @@ class PageVideoResolverTest {
         assertNull(PageVideoResolver.vimeoHash("https://vimeo.com/76979871"))
         assertNull(PageVideoResolver.vimeoHash("https://vimeo.com/channels/staffpicks/76979871"))
     }
+
+    @Test
+    fun elNumeroDeUnaColeccionDeVimeoNoEsUnVideo() {
+        for (kind in listOf("showcase", "album", "event", "groups")) {
+            assertNull(kind, PageVideoResolver.vimeoId("https://vimeo.com/$kind/1234567"))
+        }
+        assertEquals("76979871", PageVideoResolver.vimeoId("https://vimeo.com/showcase/1234567/video/76979871"))
+    }
 }

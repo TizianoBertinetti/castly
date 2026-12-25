@@ -100,7 +100,7 @@ class UpdateCheckerTest {
 }
 
 /** SharedPreferences en memoria, para correr AppSettings sin Android. */
-private class MemoryContext : ContextWrapper(null) {
+internal class MemoryContext : ContextWrapper(null) {
     private val values = HashMap<String, Any?>()
 
     private val prefs = object : SharedPreferences {

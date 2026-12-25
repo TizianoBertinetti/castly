@@ -17,6 +17,8 @@ class DlnaCastTest {
     fun happyPath() = FakeRenderer().use { tv ->
         assertEquals(DlnaController.CastResult.Ok, cast(tv))
         assertEquals("sin nada andando no hace falta Stop", listOf("GetTransportInfo", "SetAVTransportURI", "GetTransportInfo", "Play"), tv.actions())
+        // Entre comillas: hay TVs que rechazan el SOAPAction sin ellas
+        assertEquals("\"urn:schemas-upnp-org:service:AVTransport:1#Play\"", tv.calls.first { it.action == "Play" }.soapAction)
         val setUri = tv.calls.first { it.action == "SetAVTransportURI" }.body
         assertTrue("la URI va escapada", setUri.contains("<CurrentURI>http://192.168.0.10:46000/stream.ts?id=ab12cd34&amp;t=1</CurrentURI>"))
     }

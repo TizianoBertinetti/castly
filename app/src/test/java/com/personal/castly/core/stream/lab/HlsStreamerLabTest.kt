@@ -249,6 +249,7 @@ class HlsStreamerLabTest {
         server.override = { p -> if (p == "sin-tag.m3u8") FixtureServer.Response(200, stripped.toByteArray(), "application/vnd.apple.mpegurl") else null }
         val file = convert(server, "sin-tag.m3u8", name = "publicidad-sin-tag.ts")
         val r = checkTs(file, "(publicidad insertada sin EXT-X-DISCONTINUITY)")
+        assertTrue("se cortó en la publicidad: ${r.durationSec}", r.durationSec > 15)
         assertClean(r, file)
     }
 
@@ -281,6 +282,10 @@ class HlsStreamerLabTest {
     private fun assertInSync(r: TsAnalyzer.Report, toleranceSec: Double = 0.15) {
         val drift = r.startSec("audio")!! - r.startSec("video")!!
         assertTrue("audio y video desfasados %.3f s".format(drift), kotlin.math.abs(drift) < toleranceSec)
+        // También el final: si el audio se corta a mitad, la tele queda muda. Margen ancho: un PES agrupa varios cuadros
+        fun endSec(kind: String) = r.lastTimeSec.getValue(r.tracks.first { it.kind == kind }.pid)
+        val tail = endSec("audio") - endSec("video")
+        assertTrue("el audio termina a %.3f s del video".format(tail), kotlin.math.abs(tail) < 0.5)
     }
 
     // ── Casos de sitios reales que antes fallaban ─────────────────────────────
@@ -289,7 +294,7 @@ class HlsStreamerLabTest {
     fun adBreakWithDiscontinuity() = withServer { server ->
         val file = convert(server, "discontinuity.m3u8", name = "publicidad.ts")
         val r = checkTs(file, "(2 seg de contenido + 2 de publicidad + 4 de contenido)")
-        assertTrue(r.durationSec > 0)
+        assertTrue("se cortó en la publicidad: ${r.durationSec}", r.durationSec > 15)
         assertClean(r, file)
     }
 

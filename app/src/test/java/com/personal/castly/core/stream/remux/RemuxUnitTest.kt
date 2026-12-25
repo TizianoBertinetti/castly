@@ -1,6 +1,11 @@
 package com.personal.castly.core.stream.remux
 
 import com.personal.castly.core.stream.HlsMediaPlaylist
+import com.personal.castly.core.stream.convert.Conversion
+import com.personal.castly.core.stream.convert.ConvertMode
+import com.personal.castly.core.stream.convert.ConverterFactory
+import com.personal.castly.core.stream.convert.SampleConverter
+import com.personal.castly.core.stream.convert.TrackConverter
 import com.personal.castly.core.stream.HlsSegment
 import com.personal.castly.core.stream.HlsStreamer
 import com.personal.castly.core.stream.HlsVariant
@@ -239,7 +244,7 @@ class RemuxUnitTest {
         val aSeg0 = HlsSegment("https://cdn/a0.ts", 2.0, 0L, null, null, false)
         val aSeg1 = HlsSegment("https://cdn/a1.ts", 2.0, 1L, null, null, false)
         val aBytes0 = aMux.mux(listOf(EsSample(audTrack, preWrapTs, preWrapTs, true, aac)))
-        val aBytes1 = aMux.mux(listOf(EsSample(audTrack, 90_000L, 90_000L, true, aac)))
+        val aBytes1 = aMux.mux(listOf(EsSample(audTrack, 150_000L, 150_000L, true, aac)))
 
         val vPl = HlsMediaPlaylist(2.0, 0L, listOf(seg0, seg1), endList = true, initSegmentUrl = null)
         val aPl = HlsMediaPlaylist(2.0, 0L, listOf(aSeg0, aSeg1), endList = true, initSegmentUrl = null)
@@ -265,6 +270,18 @@ class RemuxUnitTest {
             assertTrue("seg0 debe tener video y audio", rep0.hasVideo && rep0.hasAudio)
             assertTrue("seg1 tras rollover y reset sin discontinuidad debe conservar audio", rep1.hasVideo && rep1.hasAudio)
             assertEquals(0, rep1.syncErrors)
+
+            // hasAudio sale del PMT: hay que mirar los cuadros y sus tiempos
+            val first = TsDemuxer.demux(out0).samples
+            val second = TsDemuxer.demux(out1).samples
+            fun video(samples: List<EsSample>) = samples.filter { it.track.kind == EsKind.VIDEO }.map { it.dts }
+            val step = (video(second).first() - video(first).last()) and wrap
+            assertEquals("el video sigue sin salto al pasar por 2^33", 44_000L, step)
+            val audio = second.filter { it.track.kind == EsKind.AUDIO }
+            assertEquals("seg1 tiene que traer su cuadro de audio", 1, audio.size)
+            // El reset del audio se corrige al reloj del video: cae dentro del segundo segmento
+            val behind = (audio.single().dts - video(second).first()) and wrap
+            assertTrue("audio fuera de su segmento: $behind", behind in 0L..180_000L)
         } finally {
             remuxer.close()
         }
@@ -706,5 +723,48 @@ class RemuxUnitTest {
         assertTrue(error.message.orEmpty().contains("DRM"))
         // Un audio solo, que es lo normal en una pista aparte, se sigue leyendo
         assertEquals(1, Fmp4Demuxer(minimalAacMoov()).esTracks.size)
+    }
+
+    @Test
+    fun `al convertir con dos idiomas en el mismo TS queda uno solo`() {
+        val video = EsTrack(EsKind.VIDEO, EsTrack.STREAM_H264)
+        val spanish = EsTrack(EsKind.AUDIO, EsTrack.STREAM_AC3)
+        val english = EsTrack(EsKind.AUDIO, EsTrack.STREAM_AC3)
+        val data = TsMuxer(listOf(video, spanish, english)).mux(
+            listOf(
+                EsSample(video, 90_000L, 90_000L, true, byteArrayOf(0, 0, 0, 1, 0x65, 0x88.toByte())),
+                EsSample(spanish, 90_000L, 90_000L, true, ByteArray(32) { 0x11 }),
+                EsSample(english, 90_000L, 90_000L, true, ByteArray(32) { 0x22 })
+            )
+        )
+        val received = ArrayList<Byte>()
+        val factory = object : ConverterFactory {
+            override fun audio(track: EsTrack) = object : TrackConverter {
+                override val output = EsTrack(EsKind.AUDIO, EsTrack.STREAM_AAC)
+                override fun convert(sample: EsSample, emit: (EsSample) -> Unit) {
+                    received += sample.data.first()
+                    emit(EsSample(output, sample.pts, sample.dts, true, sample.data))
+                }
+                override fun flush(emit: (EsSample) -> Unit) = Unit
+                override fun close() = Unit
+            }
+            override fun video(track: EsTrack, cues: ((Long) -> String?)?): TrackConverter = error("la imagen no se convierte")
+        }
+        val segment = HlsSegment("https://cdn/v.ts", 2.0, 0L, null, null, false)
+        val conversion = Conversion(ConvertMode.AUDIO)
+        val prepared = HlsStreamer.Prepared(
+            "https://cdn/v.m3u8", HlsMediaPlaylist(2.0, 0L, listOf(segment), endList = true, initSegmentUrl = null),
+            variant = null, audio = null, remux = true, conversion = conversion
+        )
+        val remuxer = Remuxer(prepared, null, newConverter = { SampleConverter(conversion, factory, it) })
+        val out = ByteArrayOutputStream()
+        try {
+            remuxer.convert(segment, data, false, 0.0) { out.write(it) }
+            remuxer.finish { out.write(it) }
+        } finally {
+            remuxer.close()
+        }
+        assertEquals(listOf<Byte>(0x11), received)
+        assertEquals(1, TsAnalyzer.analyze(out.toByteArray()).tracks.count { it.kind == "audio" })
     }
 }

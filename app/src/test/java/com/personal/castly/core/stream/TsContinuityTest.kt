@@ -141,7 +141,9 @@ class TsContinuityTest {
         val p1 = packet(video, 1, 90_000)
         val p1Before = p1.copyOfRange(0, 12)
         val ts = TsContinuity()
-        val out = ts.process(segment(p0, p1), false)
+        // Con un desplazamiento distinto de cero, reescribir el PTS partido cambiaría bytes del que sigue
+        ts.process(segment(packet(video, 0, 900_000)), false)
+        val out = ts.process(segment(p0, p1), true)
         for (k in p1Before.indices) {
             if (k == 3) continue // solo el CC se renumera
             assertEquals("byte $k del siguiente paquete", p1Before[k], out[188 + k])
@@ -158,5 +160,32 @@ class TsContinuityTest {
         // Si firstTime hubiera empezado mal, no detectaba el salto atrás a 100 y dejaba pts=100
         val shifted = TsContinuity.readTs(out, 3 + 13)
         assertTrue("debería detectar discontinuity tras basura previa ($shifted)", shifted > 903_000L)
+    }
+
+    @Test
+    fun pcrIsShiftedTogetherWithPts() {
+        // Paquete con PCR en el campo de adaptación y un PES con PTS a continuación
+        fun withPcr(pcr: Long, pts: Long): ByteArray {
+            val p = ByteArray(188) { 0xFF.toByte() }
+            val head = byteArrayOf(
+                0x47, (0x40 or (video shr 8)).toByte(), video.toByte(), 0x30, 7, 0x10,
+                (pcr shr 25).toByte(), (pcr shr 17).toByte(), (pcr shr 9).toByte(), (pcr shr 1).toByte(),
+                (((pcr and 1L).toInt() shl 7) or 0x7E).toByte(), 0,
+                0, 0, 1, 0xE0.toByte(), 0, 0, 0x80.toByte(), 0x80.toByte(), 5
+            )
+            head.copyInto(p)
+            p[head.size] = 0x20
+            TsContinuity.writeTs(p, head.size, pts)
+            return p
+        }
+        fun pcrOf(d: ByteArray) = (6..9).fold(0L) { acc, i -> (acc shl 8) or (d[i].toLong() and 0xFF) } * 2 +
+            ((d[10].toInt() and 0x80) shr 7)
+
+        val ts = TsContinuity()
+        ts.process(segment(packet(video, 0, 900_000)), false)
+        val out = ts.process(withPcr(pcr = 100_001, pts = 103_001), true)
+        val pts = TsContinuity.readTs(out, 21)
+        assertTrue("el PTS sigue después de lo enviado ($pts)", pts > 900_000L)
+        assertEquals(3_000L, pts - pcrOf(out))
     }
 }

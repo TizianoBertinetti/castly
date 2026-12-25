@@ -74,4 +74,10 @@ class VideoUrlDetectionTest {
         assertTrue(detected("https://cdn.example.com/video.mp4/index.m3u8"))
         assertEquals(StreamType.HLS, type("https://cdn.example.com/video.mp4/index.m3u8"))
     }
+
+    @Test
+    fun subtitlePiecesAreNotLooseSubtitles() {
+        assertTrue(VideoSnifferClient.isSubtitleUrl("https://cdn.example.com/perseguidos.srt"))
+        assertFalse(VideoSnifferClient.isSubtitleUrl("https://cdn.example.com/seg12.vtt"))
+    }
 }

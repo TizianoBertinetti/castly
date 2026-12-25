@@ -213,4 +213,13 @@ class ConversionTest {
         assertEquals("audio/eac3", mimeOf(track(language + byteArrayOf(0x7A, 1, 0))))
         assertEquals("audio/ac3", mimeOf(track(language + byteArrayOf(0x6A, 1, 0))))
     }
+
+    @Test
+    fun `al dibujar subtitulos se convierte el sonido que no entra en un TS`() {
+        val burn = Conversion(burnSubtitles = true)
+        val opus = EsTrack(EsKind.AUDIO, EsTrack.STREAM_NEEDS_CONVERSION)
+        assertTrue(burn.convertsAudio(opus))
+        assertFalse("el Dolby entra en el TS y va como vino", burn.convertsAudio(dolby))
+        assertFalse(Conversion().convertsAudio(opus))
+    }
 }

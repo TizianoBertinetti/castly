@@ -42,4 +42,9 @@ class StallDetectorTest {
         val acts = run(d, playing(0, 10) + stuck(10, 7) + playing(10, 240) + stuck(250, 7))
         assertTrue(acts.toString(), acts.isEmpty())
     }
+
+    @Test
+    fun `retroceder con el control de la tele no es una traba`() {
+        assertTrue(run(StallDetector(), playing(0, 60) + playing(5, 40)).isEmpty())
+    }
 }
