@@ -22,9 +22,6 @@ interface FavoriteDao {
     @Query("SELECT COUNT(*) FROM favorites")
     suspend fun count(): Int
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(favorites: List<FavoriteEntity>)
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(favorite: FavoriteEntity)
 

@@ -88,13 +88,6 @@ object AdBlockEngine {
         if (needsRefresh) refresh(appContext)
     }
 
-    /** Renueva la lista solo si falta copia local o está vencida. */
-    suspend fun refreshIfStale(context: Context): Boolean = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val list = remote ?: RemoteBlocklist(File(appContext.filesDir, "adblock/hagezi-pro.txt")).also { remote = it }
-        if (list.isStale()) refresh(appContext) else true
-    }
-
     /** Lanza renovación en el scope de aplicación si falta o venció la copia local (sobrevive a cambios de pestaña). */
     fun refreshIfStaleAsync(context: Context) {
         val appContext = context.applicationContext
@@ -179,11 +172,6 @@ object AdBlockEngine {
             candidate = candidate.substringAfter('.')
         }
         return false
-    }
-
-    /** Agrega un dominio a la whitelist en runtime (prevalece en O(1) sobre [blockedHosts]). */
-    fun allowHost(host: String) {
-        whitelist.add(host.lowercase().trimEnd('.'))
     }
 
     /** Arreglo ordenado inmutable para ~200k dominios sin el costo por nodo de un [HashSet]. */

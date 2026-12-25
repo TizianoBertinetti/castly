@@ -3,17 +3,18 @@ package com.personal.castly.cast
 import com.personal.castly.core.stream.HlsPlaylist
 import com.personal.castly.core.stream.HlsStreamer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RemoteControlLogicTest {
 
     @Test
-    fun `parseUpnpTime acepta los formatos que devuelven los TVs`() {
-        assertEquals(0L, DlnaController.parseUpnpTime("0:00:00"))
-        assertEquals(125_000L, DlnaController.parseUpnpTime("0:02:05"))
-        assertEquals(3_723_500L, DlnaController.parseUpnpTime("01:02:03.500"))
-        assertEquals(0L, DlnaController.parseUpnpTime("NOT_IMPLEMENTED"))
-        assertEquals(0L, DlnaController.parseUpnpTime(null))
+    fun `parseUpnpTimeOrNull acepta los formatos que devuelven los TVs`() {
+        assertEquals(0L, DlnaController.parseUpnpTimeOrNull("0:00:00"))
+        assertEquals(125_000L, DlnaController.parseUpnpTimeOrNull("0:02:05"))
+        assertEquals(3_723_500L, DlnaController.parseUpnpTimeOrNull("01:02:03.500"))
+        assertNull(DlnaController.parseUpnpTimeOrNull("NOT_IMPLEMENTED"))
+        assertNull(DlnaController.parseUpnpTimeOrNull(null))
     }
 
     private val vod = HlsPlaylist.parseMedia(

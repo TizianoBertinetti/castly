@@ -28,8 +28,6 @@ object BlocklistParser {
     fun parseFile(file: File, into: MutableSet<String> = HashSet()): Set<String> =
         file.reader().use { parse(it, into) }
 
-    fun parseFromString(content: String): Set<String> = parse(content.reader(), HashSet())
-
     fun parse(reader: Reader, into: MutableSet<String>): Set<String> {
         reader.buffered().useLines { lines -> lines.forEach { line -> extractHostname(line)?.let(into::add) } }
         return into

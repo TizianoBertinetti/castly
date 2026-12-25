@@ -1,5 +1,6 @@
 package com.personal.castly.core.resolver
 
+import com.personal.castly.core.sniffer.BrowserIdentity
 import com.personal.castly.core.resolver.PageVideoResolver.ResolveException
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.SubtitleTrack
@@ -17,7 +18,7 @@ internal object PlayerJson {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+    const val USER_AGENT = BrowserIdentity.DESKTOP
 
     /** Primer valor de texto de [key] a partir de [from]. */
     fun string(json: String, key: String, from: Int = 0): String? =

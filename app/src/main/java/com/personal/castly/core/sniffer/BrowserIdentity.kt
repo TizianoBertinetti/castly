@@ -16,6 +16,11 @@ object BrowserIdentity {
     @Volatile
     private var cachedDesktop: String? = null
 
+    /** Para los pedidos sin WebView de por medio, que no pueden leer la versión instalada: se actualiza acá. */
+    private const val CHROME = "140.0.0.0"
+    const val DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$CHROME Safari/537.36"
+    const val MOBILE = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$CHROME Mobile Safari/537.36"
+
     private val CHROME_VERSION = Regex("""Chrome/(\d+(?:\.\d+)*)""")
 
     /**
@@ -35,7 +40,7 @@ object BrowserIdentity {
         webViewUa.replace("; wv)", ")").replace(Regex("""\s*Version/\d+(\.\d+)*"""), "")
 
     internal fun desktopLike(webViewUa: String): String {
-        val chromeVer = CHROME_VERSION.find(webViewUa)?.groupValues?.get(1) ?: "131.0.0.0"
+        val chromeVer = CHROME_VERSION.find(webViewUa)?.groupValues?.get(1) ?: CHROME
         return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
     }
 }

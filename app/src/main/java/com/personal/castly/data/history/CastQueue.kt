@@ -122,9 +122,6 @@ object CastQueue {
         true
     }
 
-    /** Mueve el ítem en [index] al primer lugar de la cola. */
-    fun moveToTop(index: Int): Boolean = move(index, 0)
-
     /** Inserta [video] al principio de la cola (p. ej. al volver al stream anterior), sin duplicar. */
     fun prepend(video: VideoUrl) = synchronized(lock) {
         val sanitized = video.copy(

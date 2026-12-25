@@ -1,5 +1,6 @@
 package com.personal.castly.data.iptv
 
+import com.personal.castly.core.sniffer.BrowserIdentity
 import android.content.Context
 import com.personal.castly.core.stream.IptvChannel
 import com.personal.castly.core.stream.M3uPlaylist
@@ -416,6 +417,5 @@ object IptvStore {
         return segment ?: uri.host?.removePrefix("www.")?.takeIf { it.isNotBlank() } ?: fallback
     }
 
-    private const val DEFAULT_FETCH_UA =
-        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private const val DEFAULT_FETCH_UA = BrowserIdentity.MOBILE
 }

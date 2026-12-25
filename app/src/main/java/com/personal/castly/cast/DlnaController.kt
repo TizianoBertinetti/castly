@@ -421,6 +421,4 @@ object DlnaController {
         return (h * 3600 + m * 60) * 1000 + (s * 1000).toLong()
     }
 
-    /** "H:MM:SS", "HH:MM:SS.mmm" o "NOT_IMPLEMENTED" -> milisegundos (0 si no se puede leer). */
-    fun parseUpnpTime(value: String?): Long = parseUpnpTimeOrNull(value) ?: 0L
 }

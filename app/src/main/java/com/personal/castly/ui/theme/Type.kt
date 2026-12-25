@@ -20,9 +20,7 @@ val BrandTitle = TextStyle(
     letterSpacing = 2.sp
 )
 
-/** Estilo base para números tabulares en contadores, temporizadores y relojes de reproducción. */
-val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
-
+/** Números del mismo ancho, para contadores, temporizadores y relojes de reproducción. */
 fun TextStyle.tabular(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 val Typography = Typography(

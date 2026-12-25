@@ -194,7 +194,7 @@ class CastQueueAndChoiceTest {
     }
 
     @Test
-    fun `contains detecta por url o pageUrl y moveToTop mueve sin desbordar`() {
+    fun `contains detecta por url o pageUrl y move mueve sin desbordar`() {
         val dir = tmp.newFolder("queue_ops")
         val target = File(dir, "cola_ops.txt")
         CastQueue.initForTest(target)
@@ -210,10 +210,10 @@ class CastQueueAndChoiceTest {
         assertTrue(CastQueue.contains(VideoUrl("https://cdn/otra-url.m3u8", StreamType.HLS, pageUrl = "https://sitio/b")))
         assertFalse(CastQueue.contains(VideoUrl("https://cdn/otro.mp4", StreamType.MP4, pageUrl = "https://sitio/d")))
 
-        assertFalse(CastQueue.moveToTop(0))
-        assertFalse(CastQueue.moveToTop(-1))
-        assertFalse(CastQueue.moveToTop(3))
-        assertTrue(CastQueue.moveToTop(2))
+        assertFalse(CastQueue.move(0, 0))
+        assertFalse(CastQueue.move(-1, 0))
+        assertFalse(CastQueue.move(3, 0))
+        assertTrue(CastQueue.move(2, 0))
         assertEquals(listOf("C", "A", "B"), CastQueue.items.value.map { it.title })
     }
 

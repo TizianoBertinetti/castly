@@ -1,5 +1,6 @@
 package com.personal.castly.core.resolver
 
+import com.personal.castly.core.sniffer.BrowserIdentity
 import com.personal.castly.core.sniffer.VideoUrl
 import okhttp3.Request
 
@@ -9,7 +10,7 @@ import okhttp3.Request
  */
 internal object VkResolver {
 
-    private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+    private const val USER_AGENT = BrowserIdentity.MOBILE
     private val QUALITY_KEYS = listOf("url1080", "mp4_1080", "url720", "mp4_720", "url480", "mp4_480", "url360", "mp4_360", "url240", "mp4_240", "url144", "mp4_144")
 
     fun resolve(ownerId: String, videoId: String): VideoUrl? {

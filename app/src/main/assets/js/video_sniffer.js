@@ -385,18 +385,6 @@
         }
     }
 
-    function bytesLookLikeHlsMaster(buffer) {
-        try {
-            if (!bytesStartWithM3u(buffer)) return false;
-            const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 4096));
-            let text = '';
-            for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
-            return /#EXT-X-STREAM-INF\b/i.test(text);
-        } catch (e) {
-            return false;
-        }
-    }
-
     function bytesStartWithMpd(buffer) {
         try {
             const bytes = new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 512));
