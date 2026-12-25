@@ -660,7 +660,7 @@ private fun InlineVideoCandidateRow(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "#${index + 1} · ${streamBadgeLabel(candidate.type)}",
+                    text = "#${index + 1} · ${streamBadgeLabel(candidate)}",
                     style = MaterialTheme.typography.labelMedium.tabular(),
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )

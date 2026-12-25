@@ -41,6 +41,14 @@ data class VideoUrl(
 
     /** URL limpia sin query params de tracking para mostrar en la UI */
     val displayUrl: String get() = url.substringBefore('?').takeLast(60)
+
+    /** El formato de un archivo directo que no es MP4 (OGG, WEBM), o null. */
+    val alternativeContainer: String?
+        get() = when (url.substringBefore('?').substringBefore('#').substringAfterLast('.').lowercase()) {
+            "ogg", "ogv" -> "OGG"
+            "webm" -> "WEBM"
+            else -> null
+        }
 }
 
 enum class StreamType {

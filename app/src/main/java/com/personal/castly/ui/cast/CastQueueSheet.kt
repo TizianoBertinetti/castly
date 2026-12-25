@@ -73,7 +73,7 @@ fun QueueItemRow(
             ?.removePrefix("www.")?.removePrefix("m.")
     }
     val subline = remember(video.type, domain) {
-        listOfNotNull(streamBadgeLabel(video.type), domain).joinToString(" · ")
+        listOfNotNull(streamBadgeLabel(video), domain).joinToString(" · ")
     }
 
     Row(

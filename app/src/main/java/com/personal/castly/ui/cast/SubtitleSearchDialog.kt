@@ -190,7 +190,7 @@ private fun SignInForm(busy: Boolean, onSignIn: (String, String) -> Unit) {
         "Con una cuenta gratis de OpenSubtitles.com hay más descargas por día. Castly no guarda la contraseña.",
         style = MaterialTheme.typography.bodyMedium
     )
-    OutlinedTextField(user, { user = it }, label = { Text("Usuario") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(user, { user = it }, label = { Text("Usuario") }, singleLine = true, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth())
     OutlinedTextField(
         password, { password = it }, label = { Text("Contraseña") }, singleLine = true,
         visualTransformation = PasswordVisualTransformation(),

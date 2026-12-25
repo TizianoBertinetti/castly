@@ -922,7 +922,7 @@ private fun VideoDetectedDockedBar(
     onCastOrQueue: () -> Unit
 ) {
     val label = if (videoCount > 1) "$videoCount videos" else "Video listo"
-    val format = streamBadgeLabel(video.type)
+    val format = streamBadgeLabel(video)
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column {
             HorizontalDivider(color = Castly.colors.divider)
@@ -1129,11 +1129,13 @@ private fun BrowserBottomBar(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         imeAction = ImeAction.Go,
-                        keyboardType = KeyboardType.Uri
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false
                     ),
                     keyboardActions = KeyboardActions(onGo = { submitUrl() }),
                     modifier = Modifier
                         .weight(1f)
+                        .semantics { contentDescription = "Dirección de la página" }
                         .onFocusChanged { focus ->
                             if (focus.isFocused && !isEditingUrl) {
                                 isEditingUrl = true

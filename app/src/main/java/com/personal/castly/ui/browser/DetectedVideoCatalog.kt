@@ -145,7 +145,7 @@ internal class DetectedVideoCatalog {
 
     private fun sortAndTrim() {
         entries.sortWith(
-            compareByDescending<Entry> { priority(it.video.type) }
+            compareByDescending<Entry> { priority(it.video) }
                 .thenByDescending { it.video.isMasterPlaylist }
                 .thenByDescending { it.detectedAtMs }
         )
@@ -158,6 +158,10 @@ internal class DetectedVideoCatalog {
     companion object {
         const val MAX_DETECTED_VIDEOS = 12
         const val HLS_GROUPING_WINDOW_MS = 8_000L
+
+        /** Una página suele ofrecer el mismo video en MP4 y en OGG o WebM: el MP4 es el que abren todas las TV. */
+        internal fun priority(video: VideoUrl): Int =
+            if (video.type == StreamType.MP4 && video.alternativeContainer != null) 1 else priority(video.type)
 
         internal fun priority(type: StreamType): Int = when (type) {
             StreamType.WEBSOCKET -> 4

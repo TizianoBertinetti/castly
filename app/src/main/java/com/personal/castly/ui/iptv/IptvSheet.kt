@@ -553,7 +553,7 @@ private fun ImportUrlDialog(
                     label = { Text("Enlace de la lista") },
                     placeholder = { Text("https://ejemplo.com/canales.m3u") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(

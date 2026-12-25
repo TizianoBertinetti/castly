@@ -11,6 +11,17 @@ import org.junit.Test
 class DetectedVideoCatalogTest {
 
     @Test
+    fun `si la pagina ofrece el mismo video en OGG y MP4 se elige el MP4`() {
+        val catalog = DetectedVideoCatalog()
+        val mp4 = VideoUrl("https://cdn.example/mov.mp4", StreamType.MP4)
+        val ogg = VideoUrl("https://cdn.example/mov.ogg?v=1", StreamType.MP4)
+        catalog.onDetected(mp4, nowMs = 1_000L)
+        catalog.onDetected(ogg, nowMs = 1_100L)
+        assertEquals(mp4.url, catalog.active?.url)
+        assertEquals(listOf("MP4", "OGG"), catalog.videos.map { streamBadgeLabel(it) })
+    }
+
+    @Test
     fun `conserva multiples videos de hosts o carpetas distintas y fusiona repetidos`() {
         val catalog = DetectedVideoCatalog()
         val ad = VideoUrl("https://ads.example.net/promo/clip.mp4", StreamType.MP4)

@@ -320,7 +320,7 @@ private fun DetectedVideoCard(
                             color = MaterialTheme.colorScheme.surfaceContainerHighest
                         ) {
                             Text(
-                                text = streamBadgeLabel(video.type),
+                                text = streamBadgeLabel(video),
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -664,6 +664,9 @@ private fun VideoThumbBox(
         }
     }
 }
+
+internal fun streamBadgeLabel(video: VideoUrl): String =
+    video.alternativeContainer?.takeIf { video.type == StreamType.MP4 } ?: streamBadgeLabel(video.type)
 
 internal fun streamBadgeLabel(type: StreamType): String = when (type) {
     StreamType.HLS -> "HLS"
