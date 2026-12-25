@@ -1046,16 +1046,16 @@ class CastSessionEngineTest {
         engine.castTo(testDevice(), VideoUrl("https://cdn/ep1.m3u8", StreamType.HLS, title = "Ep 1"))
 
         engine.setSleepTimerMs(180L)
-        val endMs = engine.sessionState.value.sleepTimerEndMs
-        assertNotNull(endMs)
+        val timer = engine.sessionState.value.sleepTimer
+        assertEquals(180L, timer?.durationMs)
 
         // Sobrevive a playNext
         engine.playNext()
         awaitUntil { engine.sessionState.value.videoTitle == "Ep 2" }
-        assertEquals(endMs, engine.sessionState.value.sleepTimerEndMs)
+        assertEquals(timer, engine.sessionState.value.sleepTimer)
 
         awaitUntil(timeoutMs = 1_500L) { !engine.sessionState.value.isCasting }
-        assertNull(engine.sessionState.value.sleepTimerEndMs)
+        assertNull(engine.sessionState.value.sleepTimer)
         assertTrue(env.messages.any { "Temporizador cumplido" in it })
 
         // sleepAfterCurrent detiene al terminar el video sin consumir el próximo de la cola

@@ -101,7 +101,6 @@ private data class RemoteSheetUiState(
     val hasPrevious: Boolean,
     val prevRemainingSec: Long,
     val sleepNowMs: Long,
-    val pickedSleepMin: Int?,
     val lowLatencyLive: Boolean,
     val showTvRemoteButton: Boolean
 )
@@ -111,7 +110,6 @@ private data class RemoteSheetActions(
     val onChangeTv: (() -> Unit)?,
     val onOpenTvRemote: () -> Unit,
     val onSelectDock: (RemoteDockPanel?) -> Unit,
-    val onPickSleepMin: (Int?) -> Unit,
     val onPickLocalSubtitle: () -> Unit
 )
 
@@ -145,16 +143,11 @@ fun RemoteControlSheet(
     val hasPrevious = sessionState.previousVideoTitle != null && prevRemainingSec > 0L
 
     var sleepNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var pickedSleepMin by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(sessionState.sleepTimerEndMs) {
-        if (sessionState.sleepTimerEndMs == null) {
-            pickedSleepMin = null
-        } else {
+    LaunchedEffect(sessionState.sleepTimer) {
+        if (sessionState.sleepTimer == null) return@LaunchedEffect
+        while (true) {
             sleepNowMs = System.currentTimeMillis()
-            while (true) {
-                delay(15_000L)
-                sleepNowMs = System.currentTimeMillis()
-            }
+            delay(15_000L)
         }
     }
 
@@ -173,12 +166,12 @@ fun RemoteControlSheet(
     )
     val ui = RemoteSheetUiState(
         activeDock = activeDock, hasPrevious = hasPrevious, prevRemainingSec = prevRemainingSec,
-        sleepNowMs = sleepNowMs, pickedSleepMin = pickedSleepMin, lowLatencyLive = lowLatencyLive,
+        sleepNowMs = sleepNowMs, lowLatencyLive = lowLatencyLive,
         showTvRemoteButton = googleTv != null
     )
     val actions = RemoteSheetActions(
         onDismiss = onDismiss, onChangeTv = onChangeTv, onOpenTvRemote = { showTvRemote = true },
-        onSelectDock = { activeDock = it }, onPickSleepMin = { pickedSleepMin = it },
+        onSelectDock = { activeDock = it },
         onPickLocalSubtitle = pickLocalSubtitle
     )
 
@@ -257,9 +250,7 @@ private fun RemoteSheetBody(
                 data = dockData,
                 activeDock = ui.activeDock,
                 sleepNowMs = ui.sleepNowMs,
-                pickedSleepMin = ui.pickedSleepMin,
                 onSelectDock = actions.onSelectDock,
-                onPickSleepMin = actions.onPickSleepMin,
                 onPickLocalSubtitle = actions.onPickLocalSubtitle
             )
             Spacer(modifier = Modifier.height(16.dp))

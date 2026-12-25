@@ -250,7 +250,7 @@ internal class CastSessionEngine(
     /** El video que se sacó de la cola y todavía se está buscando: si se vuelve atrás, regresa a la cola. */
     @Volatile private var switching: Switching? = null
     @Volatile private var sleepJob: Job? = null
-    @Volatile private var sleepTimerEndMs: Long? = null
+    @Volatile private var sleepTimer: SleepTimer? = null
     @Volatile private var sleepAfterCurrent = false
     private val sleepToken = AtomicInteger()
     @Volatile private var previousCast: PreviousCastSnapshot? = null
@@ -347,14 +347,14 @@ internal class CastSessionEngine(
             resent = false
             lastFailedCast = null
             _failure.value = null
-            val activeSleepEnd = sleepTimerEndMs
+            val activeSleepTimer = sleepTimer
             _sessionState.value = CastSessionState(
                 isCasting = true,
                 deviceName = device.friendlyName,
                 videoTitle = title,
                 isBuffering = true,
                 quality = quality,
-                sleepTimerEndMs = activeSleepEnd,
+                sleepTimer = activeSleepTimer,
                 isScreenMirroring = true,
                 isWebReceiver = WebReceiverController.isWebReceiver(device)
             )
@@ -688,14 +688,14 @@ internal class CastSessionEngine(
                 muteFallbackActive = false
                 volumeBeforeMute = null
             }
-            val activeSleepEnd = sleepTimerEndMs
+            val activeSleepTimer = sleepTimer
             // Se publica isCasting=true antes de arrancar CastPlaybackService para evitar carreras de cierre inicial
             _sessionState.value = CastSessionState(
                 isCasting = true,
                 deviceName = device.friendlyName,
                 videoTitle = title,
                 isBuffering = true,
-                sleepTimerEndMs = activeSleepEnd,
+                sleepTimer = activeSleepTimer,
                 sleepAfterCurrent = false,
                 previousVideoTitle = activePrevious?.title,
                 previousVideoPositionMs = activePrevious?.positionMs ?: 0L,
@@ -1067,7 +1067,7 @@ internal class CastSessionEngine(
         sleepToken.incrementAndGet()
         sleepJob?.cancel()
         sleepJob = null
-        sleepTimerEndMs = null
+        sleepTimer = null
         sleepAfterCurrent = false
     }
 
@@ -1660,19 +1660,19 @@ internal class CastSessionEngine(
             sleepJob = null
             if (durationMs == null || durationMs <= 0L || !_sessionState.value.isCasting) {
                 sleepToken.incrementAndGet()
-                sleepTimerEndMs = null
-                _sessionState.update { it.copy(sleepTimerEndMs = null) }
+                sleepTimer = null
+                _sessionState.update { it.copy(sleepTimer = null) }
                 return
             }
             sleepAfterCurrent = false
-            val endAt = env.nowMs() + durationMs
-            sleepTimerEndMs = endAt
-            _sessionState.update { it.copy(sleepTimerEndMs = endAt, sleepAfterCurrent = false) }
+            val timer = SleepTimer(endMs = env.nowMs() + durationMs, durationMs = durationMs)
+            sleepTimer = timer
+            _sessionState.update { it.copy(sleepTimer = timer, sleepAfterCurrent = false) }
             val timerGen = sleepToken.incrementAndGet()
             sleepJob = scope.launch {
                 delay(durationMs)
                 val shouldStop = synchronized(stateLock) {
-                    sleepToken.get() == timerGen && sleepTimerEndMs == endAt && _sessionState.value.isCasting
+                    sleepToken.get() == timerGen && sleepTimer == timer && _sessionState.value.isCasting
                 }
                 if (shouldStop) {
                     env.showMessage("Temporizador cumplido: se detuvo la reproducción")
@@ -1688,9 +1688,9 @@ internal class CastSessionEngine(
             sleepToken.incrementAndGet()
             sleepJob?.cancel()
             sleepJob = null
-            sleepTimerEndMs = null
+            sleepTimer = null
             sleepAfterCurrent = true
-            _sessionState.update { it.copy(sleepTimerEndMs = null, sleepAfterCurrent = true) }
+            _sessionState.update { it.copy(sleepTimer = null, sleepAfterCurrent = true) }
         }
     }
 

@@ -46,6 +46,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
+/** Vence en [endMs]; [durationMs] es lo que se eligió. */
+data class SleepTimer(val endMs: Long, val durationMs: Long)
+
 /** Estado actual de la reproducción en la TV (lo que reporta el TV, no lo que pedimos). */
 data class CastSessionState(
     val isCasting: Boolean = false,
@@ -61,8 +64,8 @@ data class CastSessionState(
     /** 0-100, null si el TV no expone RenderingControl. */
     val volume: Int? = null,
     val isMuted: Boolean = false,
-    /** Instante en que vence el temporizador de apagado automático; null si está apagado. */
-    val sleepTimerEndMs: Long? = null,
+    /** Apagado automático por tiempo; null si está apagado. */
+    val sleepTimer: SleepTimer? = null,
     /** Si está activo apagar automáticamente al terminar el video actual (sin avanzar la cola). */
     val sleepAfterCurrent: Boolean = false,
     val error: String? = null,

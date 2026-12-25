@@ -105,15 +105,13 @@ internal fun JumpsDockPanel(
 
 @Composable
 internal fun SleepTimerDockPanel(
-    sessionState: CastSessionState,
-    pickedSleepMin: Int?,
-    onPickSleepMin: (Int?) -> Unit
+    sessionState: CastSessionState
 ) {
     val timerColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = MaterialTheme.colorScheme.primary,
         selectedLabelColor = MaterialTheme.colorScheme.onPrimary
     )
-    val timerOff = !sessionState.sleepAfterCurrent && sessionState.sleepTimerEndMs == null
+    val timerOff = !sessionState.sleepAfterCurrent && sessionState.sleepTimer == null
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -122,21 +120,15 @@ internal fun SleepTimerDockPanel(
     ) {
         FilterChip(
             selected = timerOff,
-            onClick = {
-                onPickSleepMin(null)
-                CastManager.setSleepTimerMinutes(null)
-            },
+            onClick = { CastManager.setSleepTimerMinutes(null) },
             label = { Text("Apagado") },
             shape = CircleShape,
             colors = timerColors
         )
         listOf(15, 30, 45, 60).forEach { mins ->
             FilterChip(
-                selected = !sessionState.sleepAfterCurrent && sessionState.sleepTimerEndMs != null && pickedSleepMin == mins,
-                onClick = {
-                    onPickSleepMin(mins)
-                    CastManager.setSleepTimerMinutes(mins)
-                },
+                selected = sessionState.sleepTimer?.durationMs == mins * 60_000L,
+                onClick = { CastManager.setSleepTimerMinutes(mins) },
                 label = { Text("$mins min") },
                 shape = CircleShape,
                 colors = timerColors
@@ -146,7 +138,6 @@ internal fun SleepTimerDockPanel(
             FilterChip(
                 selected = sessionState.sleepAfterCurrent,
                 onClick = {
-                    onPickSleepMin(null)
                     CastManager.setSleepAfterCurrentVideo()
                 },
                 label = { Text("Al terminar") },

@@ -68,9 +68,7 @@ internal fun RemoteDockSection(
     data: RemoteDockData,
     activeDock: RemoteDockPanel?,
     sleepNowMs: Long,
-    pickedSleepMin: Int?,
     onSelectDock: (RemoteDockPanel?) -> Unit,
-    onPickSleepMin: (Int?) -> Unit,
     onPickLocalSubtitle: () -> Unit
 ) {
     val sessionState = data.sessionState
@@ -87,8 +85,8 @@ internal fun RemoteDockSection(
     }
     val timerBadge = when {
         sessionState.sleepAfterCurrent -> "Al fin"
-        sessionState.sleepTimerEndMs != null -> {
-            val mins = ((sessionState.sleepTimerEndMs - sleepNowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+        sessionState.sleepTimer != null -> {
+            val mins = ((sessionState.sleepTimer.endMs - sleepNowMs + 59_999L) / 60_000L).coerceAtLeast(1L)
             "${mins}m"
         }
         else -> "Apagado"
@@ -106,8 +104,6 @@ internal fun RemoteDockSection(
     RemoteDockPanelContainer(
         data = data,
         effectiveDock = effectiveDock,
-        pickedSleepMin = pickedSleepMin,
-        onPickSleepMin = onPickSleepMin,
         onPickLocalSubtitle = onPickLocalSubtitle
     )
 }
@@ -152,7 +148,7 @@ private fun RemoteDockBar(
         if (canShowPhoneAudio) {
             DockButton(
                 icon = if (data.phoneAudio.isBluetoothConnected) Icons.Default.BluetoothAudio else Icons.Default.Headphones,
-                label = if (data.phoneAudio.isBluetoothConnected) "Bluetooth" else "Audio",
+                label = if (data.phoneAudio.isBluetoothConnected) "Bluetooth" else "Celular",
                 selected = effectiveDock == RemoteDockPanel.PHONE_AUDIO || data.phoneAudio.enabled,
                 onClick = { onSelectDock(if (effectiveDock == RemoteDockPanel.PHONE_AUDIO) null else RemoteDockPanel.PHONE_AUDIO) },
                 modifier = Modifier.weight(1f)
@@ -170,7 +166,7 @@ private fun RemoteDockBar(
         DockButton(
             icon = Icons.Default.Timer,
             label = timerBadge,
-            selected = effectiveDock == RemoteDockPanel.TIMER || sessionState.sleepTimerEndMs != null || sessionState.sleepAfterCurrent,
+            selected = effectiveDock == RemoteDockPanel.TIMER || sessionState.sleepTimer != null || sessionState.sleepAfterCurrent,
             onClick = { onSelectDock(if (effectiveDock == RemoteDockPanel.TIMER) null else RemoteDockPanel.TIMER) },
             modifier = Modifier.weight(1f)
         )
@@ -190,8 +186,6 @@ private fun RemoteDockBar(
 private fun RemoteDockPanelContainer(
     data: RemoteDockData,
     effectiveDock: RemoteDockPanel?,
-    pickedSleepMin: Int?,
-    onPickSleepMin: (Int?) -> Unit,
     onPickLocalSubtitle: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
@@ -248,9 +242,7 @@ private fun RemoteDockPanelContainer(
                         }
                     )
                     RemoteDockPanel.TIMER -> SleepTimerDockPanel(
-                        sessionState = sessionState,
-                        pickedSleepMin = pickedSleepMin,
-                        onPickSleepMin = onPickSleepMin
+                        sessionState = sessionState
                     )
                     RemoteDockPanel.WEB -> WebDockControls(
                         canSeek = sessionState.canSeek,
