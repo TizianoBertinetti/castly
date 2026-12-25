@@ -23,7 +23,12 @@ jobs:
           STORE_PASSWORD: ${{ secrets.CASTLY_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.CASTLY_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.CASTLY_KEY_PASSWORD }}
+          OPENSUBTITLES_KEY: ${{ secrets.CASTLY_OPENSUBTITLES_KEY }}
         run: |
+          if [ -z "$OPENSUBTITLES_KEY" ]; then
+            echo "::error::Falta el secreto CASTLY_OPENSUBTITLES_KEY: el APK saldría sin el buscador de subtítulos."
+            exit 1
+          fi
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
             echo "::error::Faltan secretos de firma (CASTLY_KEYSTORE_BASE64, CASTLY_STORE_PASSWORD, CASTLY_KEY_ALIAS, CASTLY_KEY_PASSWORD)."
             exit 1
@@ -63,6 +68,7 @@ jobs:
           CASTLY_STORE_PASSWORD: ${{ secrets.CASTLY_STORE_PASSWORD }}
           CASTLY_KEY_ALIAS: ${{ secrets.CASTLY_KEY_ALIAS }}
           CASTLY_KEY_PASSWORD: ${{ secrets.CASTLY_KEY_PASSWORD }}
+          CASTLY_OPENSUBTITLES_KEY: ${{ secrets.CASTLY_OPENSUBTITLES_KEY }}
         run: python tools/empaquetar_release.py --tag "$GITHUB_REF_NAME"
 
       - name: Borrar el keystore
