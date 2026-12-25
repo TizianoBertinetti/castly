@@ -9,15 +9,7 @@ import android.util.Log
 import androidx.core.content.edit
 import com.personal.castly.BuildConfig
 import com.personal.castly.cast.AndroidTvRemoteProtocol.RemoteEvent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.math.BigInteger
 import java.net.Socket
 import java.security.KeyPairGenerator
@@ -30,6 +22,18 @@ import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.security.auth.x500.X500Principal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** En qué paso está el control remoto de la tele. */
 enum class AndroidTvRemotePhase { IDLE, CONNECTING, NEEDS_PAIRING, WAITING_CODE, CONNECTED, ERROR }
@@ -96,6 +100,7 @@ object AndroidTvRemoteController {
             val p = AndroidTvPairing(target.address, identity())
             pairing = p
             p.start(clientName = "Castly (${Build.MODEL})")
+            closeIfCancelled(p)
             setPhase(AndroidTvRemotePhase.WAITING_CODE, "Escribí el código de 6 caracteres que aparece en la tele.")
         }
     }
@@ -153,8 +158,9 @@ object AndroidTvRemoteController {
 
     // ── Interno ─────────────────────────────────────────────────────────────
 
-    private fun connectSession(target: DiscoveredDevice, pin: String) {
-        val s = AndroidTvRemoteSession(
+    private suspend fun connectSession(target: DiscoveredDevice, pin: String) {
+        lateinit var s: AndroidTvRemoteSession
+        s = AndroidTvRemoteSession(
             host = target.address,
             identity = identity(),
             pinnedSha256 = pin,
@@ -166,15 +172,23 @@ object AndroidTvRemoteController {
             ),
             onEvent = ::onRemoteEvent,
             onClosed = { error ->
-                if (session != null && _state.value.phase == AndroidTvRemotePhase.CONNECTED) {
+                if (session === s && _state.value.phase == AndroidTvRemotePhase.CONNECTED) {
                     session = null
                     setPhase(AndroidTvRemotePhase.ERROR, explain(error, "La tele cerró la conexión del control."))
                 }
             }
         )
         s.connect()
+        closeIfCancelled(s)
         session = s
         setPhase(AndroidTvRemotePhase.CONNECTED, null)
+    }
+
+    /** Conectar bloquea y no se interrumpe: si mientras tanto se eligió otra tele, esta conexión ya no va. */
+    private suspend fun closeIfCancelled(connection: Closeable) {
+        if (currentCoroutineContext().isActive) return
+        connection.close()
+        throw CancellationException("Se eligió otra tele")
     }
 
     private fun onRemoteEvent(event: RemoteEvent) {
@@ -192,7 +206,10 @@ object AndroidTvRemoteController {
         job = scope.launch {
             try {
                 block()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (!isActive) return@launch // la falla es de la tele anterior
                 Log.w(TAG, "Control remoto Android TV: ${e.message}")
                 closeConnections()
                 setPhase(AndroidTvRemotePhase.ERROR, explain(e, "No se pudo conectar con la tele."))
