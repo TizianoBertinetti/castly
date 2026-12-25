@@ -3,6 +3,7 @@ package com.personal.castly.core.stream.convert
 import android.media.MediaCodec
 import android.media.MediaFormat
 import com.personal.castly.core.stream.remux.EsTrack
+import com.personal.castly.core.stream.remux.TsDemuxer
 import java.nio.ByteBuffer
 
 internal const val CODEC_WAIT_US = 10_000L
@@ -20,8 +21,8 @@ internal fun mimeOf(track: EsTrack): String = track.config?.mime ?: when (track.
     EsTrack.STREAM_AAC -> MediaFormat.MIMETYPE_AUDIO_AAC
     EsTrack.STREAM_MP3, EsTrack.STREAM_MP2 -> MediaFormat.MIMETYPE_AUDIO_MPEG
     EsTrack.STREAM_EAC3 -> MediaFormat.MIMETYPE_AUDIO_EAC3
-    // 0x06 con descriptor de DVB: el tag 0x7A es E-AC-3
-    0x06 -> if (track.descriptors.firstOrNull() == 0x7A.toByte()) MediaFormat.MIMETYPE_AUDIO_EAC3 else MediaFormat.MIMETYPE_AUDIO_AC3
+    // 0x06 con descriptor de DVB: el tag 0x7A es E-AC-3 (puede venir después del idioma)
+    0x06 -> if (TsDemuxer.hasDescriptor(track.descriptors, 0x7A)) MediaFormat.MIMETYPE_AUDIO_EAC3 else MediaFormat.MIMETYPE_AUDIO_AC3
     else -> MediaFormat.MIMETYPE_AUDIO_AC3
 }
 

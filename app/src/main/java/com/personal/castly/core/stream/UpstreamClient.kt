@@ -62,10 +62,12 @@ class UpstreamClient(
             if (key in DROPPED_HEADERS || key.startsWith("sec-websocket")) continue
             builder.header(k, v)
         }
+        // Si la misma cookie está capturada y en el navegador, vale la del navegador: es la más nueva
         val cookies = listOfNotNull(
             headers.entries.firstOrNull { it.key.equals("Cookie", true) }?.value,
             cookieProvider(url.replaceFirst(Regex("^ws", RegexOption.IGNORE_CASE), "http"))
-        ).filter { it.isNotBlank() }.joinToString("; ")
+        ).flatMap { it.split(';') }.map { it.trim() }.filter { it.isNotEmpty() }
+            .associateBy { it.substringBefore('=') }.values.joinToString("; ")
         if (cookies.isNotBlank()) builder.header("Cookie", cookies)
         return builder
     }

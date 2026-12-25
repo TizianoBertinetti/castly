@@ -24,6 +24,7 @@ class FixtureServer(private val root: File) : AutoCloseable {
     var override: (path: String) -> Response? = { null }
 
     val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+    @Volatile var lastCookie: String? = null
 
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val baseUrl = "http://127.0.0.1:${server.localPort}/"
@@ -48,6 +49,7 @@ class FixtureServer(private val root: File) : AutoCloseable {
             val line = reader.readLine() ?: break
             if (line.isEmpty()) break
             if (line.startsWith("Range:", ignoreCase = true)) range = line.substringAfter(':').trim()
+            if (line.startsWith("Cookie:", ignoreCase = true)) lastCookie = line.substringAfter(':').trim()
         }
         requests += path
 

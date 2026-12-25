@@ -811,7 +811,6 @@ object DashManifest {
             val calculatedEdge = computeLiveEdgeNumber(
                 startNumber = startNumber,
                 segDurSec = segDurSec,
-                ptoSec = tpl.presentationTimeOffset.toDouble() / timescale.toDouble(),
                 period = period,
                 nowEpochSec = nowEpochSec,
                 availabilityStartEpochSec = availabilityStartEpochSec
@@ -845,13 +844,13 @@ object DashManifest {
     private fun computeLiveEdgeNumber(
         startNumber: Long,
         segDurSec: Double,
-        ptoSec: Double,
         period: DashPeriod,
         nowEpochSec: Double,
         availabilityStartEpochSec: Double?
     ): Long? {
         val avail = availabilityStartEpochSec ?: return null
-        val elapsed = (nowEpochSec - avail - period.startSec - ptoSec).coerceAtLeast(0.0)
+        // presentationTimeOffset corre los tiempos de adentro del video, no cuándo se publica cada pedazo
+        val elapsed = (nowEpochSec - avail - period.startSec).coerceAtLeast(0.0)
         return startNumber + floor(elapsed / segDurSec).toLong() - 1L
     }
 

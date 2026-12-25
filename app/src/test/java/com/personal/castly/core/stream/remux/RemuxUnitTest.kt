@@ -690,4 +690,21 @@ class RemuxUnitTest {
         val trak = box("trak", tkhd + mdia)
         return box("moov", trak)
     }
+
+    /** Sin esto, la TV recibía solo el sonido y quedaba en negro sin decir por qué. */
+    @Test
+    fun `una imagen con DRM avisa aunque el sonido venga libre`() {
+        fun trakOf(moov: ByteArray) = Box.children(moov, 8, moov.size).first { it.type == "trak" }
+            .let { box("trak", moov.copyOfRange(it.body, it.end)) }
+        val protectedVideo = trakOf(minimalAvcMoov()).also { d ->
+            val at = String(d, Charsets.ISO_8859_1).indexOf("avc1")
+            "encv".toByteArray(Charsets.ISO_8859_1).copyInto(d, at)
+        }
+        val error = org.junit.Assert.assertThrows(UnsupportedMediaException::class.java) {
+            Fmp4Demuxer(box("moov", protectedVideo + trakOf(minimalAacMoov())))
+        }
+        assertTrue(error.message.orEmpty().contains("DRM"))
+        // Un audio solo, que es lo normal en una pista aparte, se sigue leyendo
+        assertEquals(1, Fmp4Demuxer(minimalAacMoov()).esTracks.size)
+    }
 }

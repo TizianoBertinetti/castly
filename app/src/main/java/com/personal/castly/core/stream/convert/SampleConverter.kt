@@ -77,6 +77,29 @@ internal class SampleConverter(
     }
 }
 
+/**
+ * La imagen convertida sale con demora (un segundo a 24 cuadros). Si el sonido no la espera, cada
+ * pedazo retrocede en el tiempo y el reloj que ve la TV se dispara.
+ */
+internal class AudioHold(private val out: MutableList<EsSample>) {
+    private val waiting = ArrayDeque<EsSample>()
+
+    fun add(sample: EsSample) {
+        if (sample.track.kind != EsKind.VIDEO) {
+            waiting += sample
+            return
+        }
+        out += sample
+        while (waiting.isNotEmpty() && waiting.first().dts <= sample.dts) out += waiting.removeFirst()
+    }
+
+    /** Ya no viene más imagen: sale todo el sonido que quedaba. */
+    fun drain() {
+        out += waiting
+        waiting.clear()
+    }
+}
+
 /** El texto que va en pantalla en un momento; las líneas que se pisan salen juntas. */
 internal class CueFinder(private val track: () -> Subtitles.Track?) {
     fun at(videoMs: Long): String? {

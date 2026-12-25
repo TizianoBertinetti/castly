@@ -6,6 +6,7 @@ import com.personal.castly.core.stream.HlsMediaPlaylist
 import com.personal.castly.core.stream.HlsSegment
 import com.personal.castly.core.stream.HlsStreamer
 import com.personal.castly.core.stream.StreamStats
+import com.personal.castly.core.stream.convert.AudioHold
 import com.personal.castly.core.stream.convert.ConvertMode
 import com.personal.castly.core.stream.convert.SampleConverter
 import java.util.concurrent.ExecutionException
@@ -32,7 +33,8 @@ internal class Remuxer(
 
     private val isLive = prepared.playlist.isLive
     private val convertible = prepared.conversion.mode == ConvertMode.ALL
-    private val defaultVideoDemuxer = prepared.videoInit?.let { Fmp4Demuxer(it, convertible) }
+    private val convertibleAudio = prepared.conversion.mode != ConvertMode.NONE
+    private val defaultVideoDemuxer = prepared.videoInit?.let { Fmp4Demuxer(it, convertible, convertibleAudio) }
     private val converter = newConverter?.invoke { ticks -> cueAt(ticks / 90 + timelineMs) }
     /** Lo que hay que sumarle al reloj del segmento para tener el momento del video completo. */
     private var timelineMs = 0L
@@ -74,12 +76,12 @@ internal class Remuxer(
         // El reloj puede cambiar: lo que quedó adentro sale con el anterior
         if (segment.discontinuity) finish(sink)
         val samples = samplesOf(segment, data, forceDiscontinuity, videoPositionSec) ?: return
-        val firstShown = samples.filter { it.track.kind == EsKind.VIDEO }.minOf { it.pts }
+        val firstShown = samples.filter { it.track.kind == EsKind.VIDEO }.minOfOrNull { it.pts } ?: samples.first().pts
         // En vivo no hay principio: los subtítulos usan el reloj del propio video
         timelineMs = if (isLive) (if (fromMp4) -Fmp4Demuxer.BASE_OFFSET / 90 else 0L)
         else ((videoPositionSec ?: 0.0) * 1000).toLong() - firstShown / 90
         for (sample in samples) {
-            converter.convert(listOf(sample)) { converted += it }
+            converter.convert(listOf(sample)) { hold.add(it) }
             if (converted.isNotEmpty() && converted.maxOf { it.dts } - converted.minOf { it.dts } >= PIECE_TICKS) sendConverted(sink)
         }
         sendConverted(sink)
@@ -87,11 +89,13 @@ internal class Remuxer(
 
     /** Entrega lo que quedó adentro de los conversores. */
     fun finish(sink: (ByteArray) -> Unit) {
-        converter?.flush { converted += it }
+        converter?.flush { hold.add(it) }
+        hold.drain()
         sendConverted(sink)
     }
 
     private val converted = ArrayList<EsSample>()
+    private val hold = AudioHold(converted)
 
     private fun sendConverted(sink: (ByteArray) -> Unit) {
         val muxer = muxer
@@ -136,7 +140,7 @@ internal class Remuxer(
         val map = segment.initMap
         if (map != null) {
             val demuxer = initDemuxers[map]
-                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it, convertible) }?.also { initDemuxers[map] = it }
+                ?: loadInit?.invoke(map)?.let { Fmp4Demuxer(it, convertible, convertibleAudio) }?.also { initDemuxers[map] = it }
                 ?: defaultVideoDemuxer
             if (demuxer != null) return demuxer.demux(data).also { fromMp4 = true }
         }

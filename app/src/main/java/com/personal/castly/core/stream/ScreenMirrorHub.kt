@@ -45,6 +45,8 @@ class ScreenMirrorHub(private val keepaliveMs: Long = DEFAULT_KEEPALIVE_MS) {
             clients += stream
             lastKeyframe?.let { cachedKey ->
                 stream.offer(cachedKey, isKeyframe = true)
+                // Es una foto vieja para no arrancar en negro: lo que sigue depende del próximo cuadro completo
+                stream.waitForKeyframe()
             }
         }
         onRequestKeyframe?.invoke()
@@ -80,6 +82,8 @@ class ScreenMirrorHub(private val keepaliveMs: Long = DEFAULT_KEEPALIVE_MS) {
         private var current: ByteArray? = null
         private var position = 0
         private var lastDataAtMs = System.currentTimeMillis()
+
+        internal fun waitForKeyframe() = synchronized(offerLock) { waitingKeyframe = true }
 
         internal fun offer(bytes: ByteArray, isKeyframe: Boolean) {
             synchronized(offerLock) {

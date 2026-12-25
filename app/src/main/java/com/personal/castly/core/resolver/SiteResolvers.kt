@@ -101,7 +101,7 @@ internal object VimeoResolver {
         // Los videos embebidos solo se dejan ver desde la página que los embebe
         val referer = safeReferer(pageUrl)
         val request = Request.Builder()
-            .url("https://player.vimeo.com/video/$id/config")
+            .url("https://player.vimeo.com/video/$id/config" + PageVideoResolver.vimeoHash(pageUrl)?.let { "?h=$it" }.orEmpty())
             .header("User-Agent", PlayerJson.USER_AGENT)
             .header("Referer", referer)
             .build()

@@ -92,6 +92,14 @@ object PageVideoResolver {
         return id?.lowercase()?.takeIf { DAILYMOTION_ID.matches(it) }
     }
 
+    /** La clave de los videos no listados: vimeo.com/123456/abcdef0123 o player.vimeo.com/video/123456?h=abcdef0123. */
+    internal fun vimeoHash(pageUrl: String): String? {
+        val id = vimeoId(pageUrl) ?: return null
+        val (_, path, query) = split(pageUrl) ?: return null
+        val hash = query["h"] ?: path.trim('/').split('/').let { it.getOrNull(it.lastIndexOf(id) + 1) }
+        return hash?.takeIf { Regex("[0-9a-f]{6,20}").matches(it) }
+    }
+
     /** vimeo.com/123456, vimeo.com/canal/123456, player.vimeo.com/video/123456. */
     fun vimeoId(pageUrl: String): String? {
         val (host, path, _) = split(pageUrl) ?: return null

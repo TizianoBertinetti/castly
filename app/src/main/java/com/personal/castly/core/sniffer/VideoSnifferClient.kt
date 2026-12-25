@@ -513,7 +513,6 @@ open class VideoSnifferClient(
             return true
         }
 
-        if (request.isForMainFrame) currentPageHost = AppSettings.normalizeSiteHost(url)
         val adBlockActive = if (request.isForMainFrame) {
             AppSettings.adBlockEnabled.value && !AppSettings.isSiteAdBlockPaused(host)
         } else {
@@ -526,6 +525,8 @@ open class VideoSnifferClient(
             return true // true = nosotros manejamos (bloqueamos), no el WebView
         }
 
+        // Recién acá: una redirección bloqueada no cambia de página, y pisaba la pausa del bloqueo en ese sitio
+        if (request.isForMainFrame) currentPageHost = AppSettings.normalizeSiteHost(url)
         return false // false = dejar que el WebView lo maneje normalmente
     }
 

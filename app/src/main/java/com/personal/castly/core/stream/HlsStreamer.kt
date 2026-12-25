@@ -483,7 +483,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         val init = fetchInit(prepared.playlist, headers)
             ?: return if (conversion.isActive) prepared.copy(remux = true, conversion = conversion) else prepared
         return try {
-            Fmp4Demuxer(init, conversion.mode == ConvertMode.ALL)
+            Fmp4Demuxer(init, conversion.mode == ConvertMode.ALL, conversion.mode != ConvertMode.NONE)
             prepared.copy(remux = true, videoInit = init, conversion = conversion)
         } catch (e: UnsupportedMediaException) {
             if (isDrm(e)) throw IOException(e.message, e)

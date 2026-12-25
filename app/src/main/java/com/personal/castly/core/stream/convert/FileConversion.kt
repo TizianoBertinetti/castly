@@ -42,7 +42,8 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
     override val description: String
 
     init {
-        val extractor = newExtractor()
+        val opened = open()
+        val extractor = opened.extractor
         try {
             val formats = (0 until extractor.trackCount).map { it to extractor.getTrackFormat(it) }
             fun first(prefix: String) = formats.firstOrNull { (_, f) -> f.getString(MediaFormat.KEY_MIME).orEmpty().startsWith(prefix) }
@@ -51,17 +52,27 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
             durationSec = formats.maxOf { (_, f) -> if (f.containsKey(MediaFormat.KEY_DURATION)) f.getLong(MediaFormat.KEY_DURATION) else 0L } / 1_000_000.0
             description = tracks.joinToString(" + ") { codecName(it.format.getString(MediaFormat.KEY_MIME).orEmpty()) }
         } finally {
-            extractor.release()
+            opened.close()
         }
     }
 
-    private fun newExtractor() = MediaExtractor().apply {
+    /** MediaExtractor no cierra su fuente: sin esto quedan abiertos el archivo o la descarga. */
+    private class Opened(val extractor: MediaExtractor, val source: FileSource) {
+        fun close() {
+            extractor.release()
+            source.close()
+        }
+    }
+
+    private fun open(): Opened {
+        val opened = Opened(MediaExtractor(), FileSource(size, open))
         try {
-            setDataSource(FileSource(size, open))
+            opened.extractor.setDataSource(opened.source)
         } catch (e: Exception) {
-            release()
+            opened.close()
             throw ConversionException("no se pudo leer el archivo", e)
         }
+        return opened
     }
 
     private fun trackOf(index: Int, format: MediaFormat): Track {
@@ -95,13 +106,14 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
 
     override fun startBefore(sec: Double): Double {
         if (sec <= 0) return 0.0
-        val extractor = newExtractor()
+        val opened = open()
+        val extractor = opened.extractor
         return try {
             extractor.selectTrack(tracks.first().index)
             extractor.seekTo((sec * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             extractor.sampleTime.coerceAtLeast(0) / 1_000_000.0
         } finally {
-            extractor.release()
+            opened.close()
         }
     }
 
@@ -118,7 +130,8 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
             cues = cueAt?.let { at -> { ticks: Long -> at((ticks - Fmp4Demuxer.BASE_OFFSET) / 90) } },
             onProblem = onProblem
         )
-        val extractor = newExtractor()
+        val opened = open()
+        val extractor = opened.extractor
         try {
             val outputs = tracks.mapNotNull { t -> converter.outputOf(t.es) }
             if (outputs.none { it.kind == EsKind.VIDEO }) throw ConversionException("la imagen no se puede mandar sin convertirla")
@@ -140,7 +153,8 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
                 sink(((from - Fmp4Demuxer.BASE_OFFSET) / 90).coerceAtLeast(0), muxer.mux(ready))
                 ready.clear()
             }
-            val emit: (EsSample) -> Unit = { ready += it }
+            val hold = AudioHold(ready)
+            val emit: (EsSample) -> Unit = { hold.add(it) }
             fun date(times: List<Long>) = times.forEach { time ->
                 val s = undated.removeFirst()
                 converter.convert(listOf(EsSample(s.track, s.pts, time, s.keyframe, s.data)), emit)
@@ -177,9 +191,10 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
             if (cancelled.get()) return
             date(dts.finish())
             converter.flush(emit)
+            hold.drain()
             send(force = true)
         } finally {
-            extractor.release()
+            opened.close()
             converter.close()
         }
     }
@@ -224,7 +239,10 @@ internal class FileSource(private val size: Long, private val open: (Long) -> In
                 val skipped = cursor.input.skip(position - cursor.position)
                 if (skipped > 0) cursor.position += skipped
                 else if (cursor.input.read() >= 0) cursor.position++
-                else return -1
+                else {
+                    runCatching { cursor.input.close() }
+                    return -1
+                }
             }
             var read = 0
             while (read < length) {

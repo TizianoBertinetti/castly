@@ -94,4 +94,12 @@ class PageVideoResolverTest {
         assertTrue("Referer debe ser ASCII válido: $encodedReferer", encodedReferer.all { it.code in 0x20..0x7E })
         assertEquals("https://vimeo.com/", VimeoResolver.safeReferer("https://player.vimeo.com/video/123"))
     }
+
+    @Test
+    fun claveDeVimeoNoListado() {
+        assertEquals("abcdef0123", PageVideoResolver.vimeoHash("https://vimeo.com/76979871/abcdef0123"))
+        assertEquals("abcdef0123", PageVideoResolver.vimeoHash("https://player.vimeo.com/video/76979871?h=abcdef0123"))
+        assertNull(PageVideoResolver.vimeoHash("https://vimeo.com/76979871"))
+        assertNull(PageVideoResolver.vimeoHash("https://vimeo.com/channels/staffpicks/76979871"))
+    }
 }

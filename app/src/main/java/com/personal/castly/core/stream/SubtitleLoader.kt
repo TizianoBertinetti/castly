@@ -36,7 +36,10 @@ internal class SubtitleLoader(private val upstream: UpstreamClient) {
     }
 
     /** Un pedazo ya leído: sus cues y a qué momento del video apunta su reloj (WebVTT) o dónde empieza (MP4). */
-    private class Piece(val cues: List<Subtitles.Cue>, val clockMs: Long?, val mp4StartMs: Long? = null)
+    internal class Piece(val cues: List<Subtitles.Cue>, val clockMs: Long?, val mp4StartMs: Long? = null) {
+        /** Lo que duran los pedazos de adelante. */
+        var elapsedMs = 0L
+    }
 
     private fun loadSegments(
         playlist: HlsMediaPlaylist,
@@ -54,10 +57,16 @@ internal class SubtitleLoader(private val upstream: UpstreamClient) {
                 pool.submit<Piece?> { if (cancelled()) null else readPiece(segment, headers, keys, inits) }
             }
             val pieces = ArrayList<Piece>(futures.size)
-            for (future in futures) {
+            var elapsedSec = 0.0
+            for ((i, future) in futures.withIndex()) {
                 if (cancelled()) return null
+                val before = elapsedSec
+                elapsedSec += playlist.segments[i].durationSec
                 try {
-                    future.get((deadline - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)?.let { pieces += it }
+                    future.get((deadline - System.currentTimeMillis()).coerceAtLeast(0L), TimeUnit.MILLISECONDS)?.let {
+                        it.elapsedMs = (before * 1000).toLong()
+                        pieces += it
+                    }
                 } catch (_: TimeoutException) {
                     break // Mejor los subtítulos que ya bajaron que ninguno
                 } catch (_: InterruptedException) {
@@ -78,12 +87,16 @@ internal class SubtitleLoader(private val upstream: UpstreamClient) {
      * en MP4). Lo normal es que sea el mismo en todos, pero algunos empaquetadores cuentan desde cero
      * en cada pedazo: sin corregirlo, todos los subtítulos caen en los primeros segundos.
      */
-    private fun align(pieces: List<Piece>): List<List<Subtitles.Cue>> {
+    internal fun align(pieces: List<Piece>): List<List<Subtitles.Cue>> {
         // En MP4 los cues ya vienen en el reloj del video, que puede no arrancar en cero
         pieces.firstOrNull()?.mp4StartMs?.takeIf { it > 0L }?.let { start ->
             return pieces.map { p -> p.cues.map { it.copy(startMs = it.startMs - start, endMs = it.endMs - start) } }
         }
-        val base = pieces.firstNotNullOfOrNull { it.clockMs } ?: return pieces.map { it.cues }
+        val timed = pieces.filter { it.clockMs != null }
+        val first = timed.firstOrNull() ?: return pieces.map { it.cues }
+        // Con un reloj por pedazo, los del principio pueden venir vacíos y sin reloj: se descuenta lo que duraron
+        val perPiece = timed.any { it.clockMs != first.clockMs }
+        val base = first.clockMs!! - if (perPiece) first.elapsedMs else 0L
         return pieces.map { piece ->
             var shift = (piece.clockMs ?: base) - base
             if (shift < -PTS_WRAP_MS / 2) shift += PTS_WRAP_MS // el reloj del video da la vuelta cada 26,5 h

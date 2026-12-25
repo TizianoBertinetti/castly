@@ -13,7 +13,9 @@ import java.io.ByteArrayOutputStream
 class Fmp4Demuxer(
     init: ByteArray,
     /** El celular va a convertir lo que no entra en un MPEG-TS (AV1, VP9, Opus): esas pistas también se leen. */
-    private val convertible: Boolean = false
+    private val convertible: Boolean = false,
+    /** Lo mismo solo para el sonido (Opus), cuando la imagen va como viene. */
+    private val convertibleAudio: Boolean = convertible
 ) {
 
     private class Track(
@@ -75,11 +77,13 @@ class Fmp4Demuxer(
         }
         val parsed = LinkedHashMap<Int, Track>()
         var unsupported: String? = null
+        var lostVideo = false
         for (trak in Box.children(init, moov.body, moov.end).filter { it.type == "trak" }) {
             val track = try {
                 parseTrak(init, trak)
             } catch (e: UnsupportedMediaException) {
-                unsupported = e.message
+                if (!lostVideo) unsupported = e.message
+                if (isVideo(init, trak)) lostVideo = true
                 null
             } ?: continue
             trex[track.id]?.let { (duration, size, flags) ->
@@ -89,8 +93,16 @@ class Fmp4Demuxer(
             }
             parsed[track.id] = track
         }
-        if (parsed.isEmpty()) throw UnsupportedMediaException(unsupported ?: "el video no tiene pistas que se puedan mandar al TV")
+        // Mandar solo el sonido dejaría la TV en negro sin decir por qué
+        val onlySound = lostVideo && parsed.values.none { it.es.kind == EsKind.VIDEO }
+        if (parsed.isEmpty() || onlySound) throw UnsupportedMediaException(unsupported ?: "el video no tiene pistas que se puedan mandar al TV")
         tracks = parsed
+    }
+
+    private fun isVideo(init: ByteArray, trak: Box): Boolean {
+        val mdia = Box.find(init, trak.body, trak.end, "mdia") ?: return false
+        val hdlr = Box.find(init, mdia.body, mdia.end, "hdlr") ?: return false
+        return hdlr.body + 12 <= hdlr.end && String(init, hdlr.body + 8, 4, Charsets.US_ASCII) == "vide"
     }
 
     /** Los cuadros de un segmento (uno o más pares moof + mdat). */
@@ -359,7 +371,7 @@ class Fmp4Demuxer(
                 Track(id, EsTrack(EsKind.VIDEO, EsTrack.STREAM_NEEDS_CONVERSION, config = config), timescale, editShift, 0, ByteArray(0), null)
             }
             "Opus" -> {
-                val dOps = if (convertible && entry.body + 28 <= entry.end) Box.find(d, entry.body + 28, entry.end, "dOps") else null
+                val dOps = if (convertibleAudio && entry.body + 28 <= entry.end) Box.find(d, entry.body + 28, entry.end, "dOps") else null
                 if (dOps == null || dOps.body + 11 > dOps.end) throw notForTs(entry.type)
                 val channels = d[dOps.body + 1].toInt() and 0xFF
                 val config = CodecConfig("audio/opus", opusConfig(d, dOps), sampleRate = 48_000, channels = channels)

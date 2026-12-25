@@ -188,4 +188,29 @@ class ConversionTest {
         assertArrayEquals(start + sps, found.csd[0])
         assertNull(VideoParameters.of(EsTrack.STREAM_H264, start + byteArrayOf(0x41, 5)))
     }
+
+    @Test
+    fun `el sonido espera a la imagen que sale con demora`() {
+        val video = EsTrack(EsKind.VIDEO, EsTrack.STREAM_H264)
+        val audio = EsTrack(EsKind.AUDIO, EsTrack.STREAM_AAC)
+        val out = ArrayList<EsSample>()
+        val hold = AudioHold(out)
+        // El codificador recién entrega el primer cuadro cuando ya pasó un segundo de sonido
+        (0L..90_000L step 9_000L).forEach { hold.add(sample(audio, it)) }
+        assertTrue(out.isEmpty())
+        hold.add(sample(video, 0))
+        hold.add(sample(video, 18_000))
+        assertEquals(listOf(0L, 0L, 18_000L, 9_000L, 18_000L), out.map { it.dts })
+        hold.drain()
+        assertEquals(90_000L, out.last().dts)
+        assertEquals(13, out.size)
+    }
+
+    @Test
+    fun `reconoce E-AC-3 aunque el descriptor venga despues del idioma`() {
+        val language = byteArrayOf(0x0A, 4, 's'.code.toByte(), 'p'.code.toByte(), 'a'.code.toByte(), 0)
+        fun track(descriptors: ByteArray) = EsTrack(EsKind.AUDIO, 0x06, descriptors)
+        assertEquals("audio/eac3", mimeOf(track(language + byteArrayOf(0x7A, 1, 0))))
+        assertEquals("audio/ac3", mimeOf(track(language + byteArrayOf(0x6A, 1, 0))))
+    }
 }

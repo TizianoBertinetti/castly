@@ -61,4 +61,11 @@ class UpstreamClientTest {
         assertEquals("HTTP 403 en ${UpstreamClient.hostOf(local.baseUrl)}", error.message)
         assertEquals("cdn.example", UpstreamClient.hostOf("https://u:clave@cdn.example/a?token=1"))
     }
+
+    @Test
+    fun `no repite las cookies y vale la mas nueva`() {
+        local.override = { FixtureServer.Response(200, "ok".toByteArray()) }
+        UpstreamClient(cookieProvider = { "sesion=nueva; b=2" }).fetchText("${local.baseUrl}v", mapOf("Cookie" to "sesion=vieja; a=1"))
+        assertEquals("sesion=nueva; a=1; b=2", local.lastCookie)
+    }
 }

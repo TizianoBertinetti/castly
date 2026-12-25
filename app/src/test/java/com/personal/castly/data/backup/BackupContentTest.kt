@@ -43,6 +43,12 @@ class BackupContentTest {
     }
 
     @Test
+    fun `con otro ZIP corta en el primer archivo ajeno y tolera carpetas`() {
+        assertThrows(IOException::class.java) { read(zip("castly.txt" to "1", "foto.jpg" to "x")) }
+        assertEquals(0, read(zip("listas/" to "", "castly.txt" to "1")).playlists.size)
+    }
+
+    @Test
     fun `ignora direcciones que no son de la web y categorias desconocidas`() {
         val content = read(zip(
             "castly.txt" to "1",

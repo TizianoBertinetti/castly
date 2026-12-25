@@ -102,4 +102,18 @@ class SubtitleLoaderTest {
         assertEquals("fr", TrackLanguage.guess(cues("Je ne sais pas ce que vous dites, il est dans une maison")))
         assertNull(TrackLanguage.guess(cues("♪ ♪")))
     }
+
+    @Test
+    fun `los pedazos vacios del principio no adelantan los subtitulos`() {
+        fun piece(startSec: Long, clockMs: Long?, vararg cues: Subtitles.Cue) =
+            SubtitleLoader.Piece(cues.toList(), clockMs).apply { elapsedMs = startSec * 1000 }
+        val hola = Subtitles.Cue(1_000, 2_000, "hola")
+        val loader = SubtitleLoader(UpstreamClient())
+        // Cada pedazo cuenta desde cero: el primero con texto empieza a los 12 s del video
+        val perPiece = loader.align(listOf(piece(0, null), piece(6, null), piece(12, 22_000, hola), piece(18, 28_000, hola)))
+        assertEquals(listOf(13_000L, 19_000L), perPiece.flatten().map { it.startMs })
+        // Un solo reloj para todos: las líneas ya traen el momento del video
+        val shared = loader.align(listOf(piece(0, null), piece(6, 10_000, hola), piece(12, 10_000, hola)))
+        assertEquals(listOf(1_000L, 1_000L), shared.flatten().map { it.startMs })
+    }
 }

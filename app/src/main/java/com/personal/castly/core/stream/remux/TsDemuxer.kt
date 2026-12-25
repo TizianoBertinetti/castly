@@ -136,7 +136,7 @@ object TsDemuxer {
         else -> null
     }
 
-    private fun hasDescriptor(d: ByteArray, tag: Int): Boolean {
+    internal fun hasDescriptor(d: ByteArray, tag: Int): Boolean {
         var p = 0
         while (p + 2 <= d.size) {
             if (d[p].toInt() and 0xFF == tag) return true
