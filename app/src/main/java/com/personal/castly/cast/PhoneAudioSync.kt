@@ -199,7 +199,7 @@ object PhoneAudioSync {
         registerAudioDeviceCallback()
 
         if (!session.isMuted) {
-            CastManager.toggleMute()
+            CastManager.setMuted(true, forPhoneAudio = true)
             mutedTvByUs = true
         }
 

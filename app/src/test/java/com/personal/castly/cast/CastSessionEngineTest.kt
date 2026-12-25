@@ -870,6 +870,39 @@ class CastSessionEngineTest {
     }
 
     @Test
+    fun `al terminar, la tele recupera el sonido que se le saco para escuchar en el celular`() = runBlocking {
+        val env = FakeCastEnvironment().apply { currentVolume = 40 }
+        val engine = newEngine(env)
+        suspend fun cast() {
+            engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "V"))
+            awaitUntil { engine.sessionState.value.volume == 40 }
+        }
+
+        cast()
+        engine.setMuted(true, forPhoneAudio = true)
+        awaitUntil { env.setMuteCalls.lastOrNull() == true }
+        engine.stop()
+        awaitUntil { env.setMuteCalls.lastOrNull() == false }
+
+        // La que silenció la persona queda como la dejó
+        env.setMuteCalls.clear()
+        cast()
+        engine.setMuted(true)
+        awaitUntil { env.setMuteCalls.lastOrNull() == true }
+        engine.stop()
+        delay(200)
+        assertEquals(listOf(true), env.setMuteCalls.toList())
+
+        // Una tele que no acepta el mudo recupera el volumen que tenía
+        env.setMuteResult = false
+        cast()
+        engine.setMuted(true, forPhoneAudio = true)
+        awaitUntil { env.setVolumeCalls.lastOrNull() == 0 }
+        engine.stop()
+        awaitUntil { env.setVolumeCalls.lastOrNull() == 40 }
+    }
+
+    @Test
     fun `toggleMute usa SetMute cuando el TV acepta y cae a volumen 0 si rechaza`() = runBlocking {
         val env = FakeCastEnvironment().apply {
             currentVolume = 40

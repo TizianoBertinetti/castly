@@ -236,6 +236,8 @@ internal class CastSessionEngine(
     @Volatile private var muteChangedAt = 0L
     @Volatile private var volumeBeforeMute: Int? = null
     @Volatile private var muteFallbackActive = false
+    /** La tele está muda solo porque el sonido sale por el celular: al terminar hay que devolvérselo. */
+    @Volatile private var mutedForPhoneAudio = false
     @Volatile private var sleepJob: Job? = null
     @Volatile private var sleepTimerEndMs: Long? = null
     @Volatile private var sleepAfterCurrent = false
@@ -992,6 +994,7 @@ internal class CastSessionEngine(
 
     private fun releaseCast() {
         cancelSleepTimerLocked()
+        takeSoundBack()?.let { giveSoundBack -> scope.launch { giveSoundBack() } }
         muteFallbackActive = false
         volumeBeforeMute = null
         currentDevice = null
@@ -1200,6 +1203,7 @@ internal class CastSessionEngine(
         val gen: Int
         val device: DiscoveredDevice?
         val activeReport: CastReport?
+        val giveSoundBack: (suspend () -> Unit)?
         synchronized(stateLock) {
             castJob?.cancel()
             castJob = null
@@ -1207,6 +1211,7 @@ internal class CastSessionEngine(
             device = currentDevice
             activeReport = env.activeReport()
             saveProgress()
+            giveSoundBack = takeSoundBack()
             currentDevice = null
             pendingDevice = null
             currentStream = null
@@ -1226,6 +1231,8 @@ internal class CastSessionEngine(
         env.cancelActiveStreams()
         env.stopPlaybackService()
         scope.launch {
+            // Antes de pararla: algunas teles no aceptan cambios de sonido sin nada en pantalla
+            giveSoundBack?.invoke()
             if (device != null && isCurrent(gen)) env.stopRenderer(device)
             // Si mientras tanto el usuario casteó otra cosa, no hay que apagarle el servidor
             synchronized(stateLock) {
@@ -1522,12 +1529,22 @@ internal class CastSessionEngine(
         volumeRequests.trySend(target)
     }
 
+    /** Cómo devolverle el sonido a la tele, si estaba muda por el sonido en el celular. Se usa una sola vez. */
+    private fun takeSoundBack(): (suspend () -> Unit)? {
+        if (!mutedForPhoneAudio) return null
+        mutedForPhoneAudio = false
+        val device = currentDevice ?: return null
+        val volume = if (muteFallbackActive) volumeBeforeMute?.takeIf { it > 0 } ?: 25 else null
+        return { if (volume != null) env.setVolume(device, volume) else env.setMute(device, false) }
+    }
+
     fun toggleMute() {
         setMuted(!_sessionState.value.isMuted)
     }
 
-    fun setMuted(muted: Boolean) {
+    fun setMuted(muted: Boolean, forPhoneAudio: Boolean = false) {
         if (currentDevice == null) return
+        mutedForPhoneAudio = muted && forPhoneAudio
         muteChangedAt = env.nowMs()
         if (muted && !_sessionState.value.isMuted) {
             _sessionState.value.volume?.takeIf { it > 0 }?.let { volumeBeforeMute = it }

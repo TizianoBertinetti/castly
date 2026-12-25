@@ -597,7 +597,7 @@ object CastManager {
 
     fun toggleMute() = engine.toggleMute()
 
-    fun setMuted(muted: Boolean) = engine.setMuted(muted)
+    fun setMuted(muted: Boolean, forPhoneAudio: Boolean = false) = engine.setMuted(muted, forPhoneAudio)
 
     fun setSleepTimerMinutes(minutes: Int?) = engine.setSleepTimerMinutes(minutes)
 
