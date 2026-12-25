@@ -224,6 +224,20 @@ object CastManager {
     }
 
     /** Cierra la ventana de vinculación web y apaga el servidor HTTP si no queda uso activo. */
+    /** De a una y en orden: el cierre no depende de la hoja, que se va antes, ni se cruza con «Nuevo código». */
+    private val pairingDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    fun openWebReceiverPairing(onReady: (PairingInfo?) -> Unit) {
+        scope.launch(pairingDispatcher) {
+            val info = openWebReceiverPairing()
+            withContext(Dispatchers.Main) { onReady(info) }
+        }
+    }
+
+    fun closeWebReceiverPairingLater() {
+        scope.launch(pairingDispatcher) { closeWebReceiverPairing() }
+    }
+
     fun closeWebReceiverPairing() {
         WebReceiverHub.closePairing()
         if (!engine.sessionState.value.isCasting && !WebReceiverHub.keepServerAlive()) {
@@ -819,7 +833,11 @@ object CastManager {
         }
 
         override fun showMessage(message: String) = this@CastManager.showMessage(message)
-        override fun openReport(device: DiscoveredDevice, video: VideoUrl) = reportStore.open(device, video)
+        override fun openReport(device: DiscoveredDevice, video: VideoUrl): CastReport {
+            // El que se reemplaza se cierra acá y no en el store: si anduvo, tiene que contar a favor del sitio
+            reportStore.current?.takeIf { it.result == null }?.let { closeReport(it, CastReport.REPLACED) }
+            return reportStore.open(device, video)
+        }
         override fun activeReport() = reportStore.current
         override fun closeReport(report: CastReport, result: String): String? {
             val first = report.result == null

@@ -34,6 +34,7 @@ object PageVideoResolver {
     private val YOUTUBE_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
     private val VK_VIDEO = Regex("""video(-?\d+)_(\d+)""")
     private val DAILYMOTION_ID = Regex("""^x[a-z0-9]{5,9}$""")
+    private val VIMEO_COLLECTIONS = setOf("showcase", "album", "event", "groups")
     private val VIMEO_ID = Regex("""^\d{5,12}$""")
 
     /** De qué sitio es la página de un video concreto (no la portada ni un canal), o null. */
@@ -105,7 +106,13 @@ object PageVideoResolver {
         val (host, path, _) = split(pageUrl) ?: return null
         if (host !in VIMEO_HOSTS) return null
         val parts = path.trim('/').split('/')
-        val id = if (host == "player.vimeo.com") parts.getOrNull(1).takeIf { parts.firstOrNull() == "video" } else parts.lastOrNull { VIMEO_ID.matches(it) }
+        val id = if (host == "player.vimeo.com") {
+            parts.getOrNull(1).takeIf { parts.firstOrNull() == "video" }
+        } else {
+            // El número de una colección no es el de un video
+            val at = parts.indexOfLast { VIMEO_ID.matches(it) }
+            parts.getOrNull(at)?.takeIf { parts.getOrNull(at - 1) !in VIMEO_COLLECTIONS }
+        }
         return id?.takeIf { VIMEO_ID.matches(it) }
     }
 

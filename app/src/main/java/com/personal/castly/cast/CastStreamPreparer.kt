@@ -183,8 +183,9 @@ internal class CastStreamPreparer(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "No se pudo reconocer el idioma de unos subtítulos: ${e.message}")
-                null
+                continue // no se anota: la próxima vez puede andar
             }
+            if (cancelled()) return video
             if (guessedLanguages.size > MAX_REMEMBERED_GUESSES) guessedLanguages.clear()
             guessedLanguages[track.url] = language.orEmpty()
         }

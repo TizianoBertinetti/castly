@@ -134,7 +134,9 @@ object ChromecastController {
             return@withContext DlnaController.TransportInfo("STOPPED", "OK")
         }
         val status = client.refreshMediaStatus() ?: run {
-            return@withContext if (client.isAlive()) DlnaController.TransportInfo("STOPPED", "OK") else null
+            // Con un estado guardado, lo que pasó es que no contestó a tiempo: no está parado
+            val stopped = client.isAlive() && client.latestMediaStatus() == null
+            return@withContext if (stopped) DlnaController.TransportInfo("STOPPED", "OK") else null
         }
         CastV2Protocol.toTransportInfo(status)
     }

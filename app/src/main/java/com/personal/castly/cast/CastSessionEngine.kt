@@ -203,6 +203,8 @@ internal class CastSessionEngine(
     @Volatile private var resent = false
     /** Hay un cambio de calidad o audio esperando: un cambio de subtítulos encima no puede reusar el stream. */
     @Volatile private var pendingRestream = false
+    /** Hay un cambio de subtítulos esperando: si se salta en el medio, tiene que llegar igual. */
+    @Volatile private var pendingSubtitles = false
     @Volatile private var seekInProgress = false
     /** Cada salto / re-stream toma un token: un finally viejo nunca pisa un seek/recovery más nuevo. */
     private val seekToken = AtomicInteger()
@@ -238,6 +240,15 @@ internal class CastSessionEngine(
     @Volatile private var muteFallbackActive = false
     /** La tele está muda solo porque el sonido sale por el celular: al terminar hay que devolvérselo. */
     @Volatile private var mutedForPhoneAudio = false
+    /** Se cambió de tele con el sonido en el celular: la nueva se silencia cuando reciba el video. */
+    @Volatile private var muteNextDevice = false
+    /**
+     * La tele que tiene un video nuestro en pantalla. [currentDevice] es null mientras se busca el siguiente,
+     * pero la tele sigue mostrando el anterior: hay que poder pararla y devolverle el sonido.
+     */
+    @Volatile private var playingDevice: DiscoveredDevice? = null
+    /** El video que se sacó de la cola y todavía se está buscando: si se vuelve atrás, regresa a la cola. */
+    @Volatile private var switching: Switching? = null
     @Volatile private var sleepJob: Job? = null
     @Volatile private var sleepTimerEndMs: Long? = null
     @Volatile private var sleepAfterCurrent = false
@@ -245,6 +256,8 @@ internal class CastSessionEngine(
     @Volatile private var previousCast: PreviousCastSnapshot? = null
     @Volatile private var previousExpiryJob: Job? = null
     private val previousToken = AtomicInteger()
+
+    private class Switching(val fromQueue: VideoUrl?)
 
     init {
         // RenderingControl es independiente de AVTransport: no espera al commandMutex (un seek de
@@ -303,6 +316,8 @@ internal class CastSessionEngine(
     ) {
         val gen = synchronized(stateLock) {
             if (currentDevice != null) saveProgress()
+            switching = null
+            moveSoundTo(device)
             clearPreviousCastLocked()
             castJob?.cancel()
             val g = generation.incrementAndGet()
@@ -391,12 +406,14 @@ internal class CastSessionEngine(
                 return@withLock
             }
             currentDevice = device
+            playingDevice = device
             currentStream = stream
             val result = sendStreamToTv(device, stream)
             if (!isCurrent(expectedGen)) return@withLock
             when (result) {
                 is DlnaController.CastResult.Ok -> {
                     env.rememberTv(device.locationUrl)
+                    muteIfSoundIsOnPhone()
                     startPolling(device, expectedGen)
                 }
                 is DlnaController.CastResult.Failed -> {
@@ -447,7 +464,10 @@ internal class CastSessionEngine(
     }
 
     /** El próximo de la cola; si está vacía, el próximo capítulo de la serie. */
-    fun playNext() = switchQueueCast { env.nextFromQueue() ?: currentVideo?.nextEpisode() }
+    fun playNext() = switchQueueCast {
+        env.nextFromQueue()?.let { it to Switching(fromQueue = it) }
+            ?: currentVideo?.nextEpisode()?.let { it to Switching(fromQueue = null) }
+    }
 
     /** La página terminó de mostrar sus links después de mandar el video: ahora se sabe cuál sigue. */
     fun onNextEpisodeFound(pageUrl: String, nextPage: String) = synchronized(stateLock) {
@@ -456,7 +476,7 @@ internal class CastSessionEngine(
         _sessionState.update { it.copy(hasNextEpisode = it.isCasting) }
     }
 
-    fun playFromQueue(video: VideoUrl) = switchQueueCast { env.takeFromQueue(video) }
+    fun playFromQueue(video: VideoUrl) = switchQueueCast { env.takeFromQueue(video)?.let { it to Switching(fromQueue = it) } }
 
     fun playPrevious() {
         val (device, snapshot, gen) = synchronized(stateLock) {
@@ -466,7 +486,10 @@ internal class CastSessionEngine(
                 clearPreviousCastLocked()
                 return
             }
-            val returningVideo = currentVideo
+            // Si el siguiente todavía se estaba buscando, [currentVideo] es el mismo al que se vuelve
+            val waiting = switching
+            switching = null
+            val returningVideo = if (waiting != null) waiting.fromQueue else currentVideo
             if (returningVideo != null) {
                 env.prependToQueue(returningVideo)
             }
@@ -503,14 +526,15 @@ internal class CastSessionEngine(
         )
     }
 
-    private fun switchQueueCast(pickVideo: () -> VideoUrl?) {
+    private fun switchQueueCast(pickVideo: () -> Pair<VideoUrl, Switching>?) {
         val (device, picked, gen) = synchronized(stateLock) {
             val d = currentDevice ?: pendingDevice ?: return
             val prevVideo = currentVideo
             val prevTitle = currentTitle
             val prevPositionMs = _sessionState.value.positionMs.coerceAtLeast(0L)
             val prevChoice = currentChoice
-            val n = pickVideo() ?: return
+            val (n, origin) = pickVideo() ?: return
+            switching = origin
             saveProgress()
             // El espejo de pantalla no se puede retomar: volver a él exige otro permiso de captura
             if (prevVideo != null && prevVideo.url != SCREEN_MIRROR_URI) {
@@ -619,6 +643,9 @@ internal class CastSessionEngine(
                 generation.incrementAndGet()
             }
             pendingRestream = false
+            pendingSubtitles = false
+            switching = null
+            moveSoundTo(device)
             // Lo que se estaba viendo queda en el historial donde iba, no donde se guardó por última vez
             if (currentDevice != null) saveProgress()
             if (!preservePrevious) clearPreviousCastLocked()
@@ -655,8 +682,11 @@ internal class CastSessionEngine(
             }
             _options.value = StreamOptions()
             sleepAfterCurrent = false
-            muteFallbackActive = false
-            volumeBeforeMute = null
+            if (!mutedForPhoneAudio) {
+                // Con el sonido en el celular se guardan: dicen cómo devolvérselo a la tele al terminar
+                muteFallbackActive = false
+                volumeBeforeMute = null
+            }
             val activeSleepEnd = sleepTimerEndMs
             // Se publica isCasting=true antes de arrancar CastPlaybackService para evitar carreras de cierre inicial
             _sessionState.value = CastSessionState(
@@ -708,7 +738,7 @@ internal class CastSessionEngine(
 
             // Seguir donde se había dejado (en HLS es arrancar el stream ahí; en MP4, saltar cuando abra)
             val resumeAt = (startMs ?: env.resumeAtFor(video))?.takeIf { it > 0 && !prepared.isLive }
-            val positioned = if (resumeAt != null && prepared.isHls) env.seekHls(prepared, resumeAt / 1000.0) else prepared
+            val positioned = if (resumeAt != null && prepared.isHls) seekOrFail(gen, device) { env.seekHls(prepared, resumeAt / 1000.0) } ?: return@withLock else prepared
             if (resumeAt != null) {
                 report.step("Arranca en ${clock(resumeAt)}" + if (startMs == null) " (donde se había dejado)" else "")
             }
@@ -738,6 +768,7 @@ internal class CastSessionEngine(
                 )
             }
             currentDevice = device
+            playingDevice = device
             currentStream = stream
             currentTitle = title
             // Las opciones (para cambiar la calidad desde el control remoto) se buscan sin demorar el envío
@@ -749,6 +780,7 @@ internal class CastSessionEngine(
                 is DlnaController.CastResult.Ok -> {
                     env.rememberTv(device.locationUrl)
                     env.recordHistory(video, title, device.friendlyName, resetProgress = startMs == 0L)
+                    muteIfSoundIsOnPhone()
                     if (resumeAt != null && startMs == null) {
                         env.showMessage("Sigue desde ${clock(resumeAt)}, donde lo habías dejado")
                     }
@@ -841,8 +873,9 @@ internal class CastSessionEngine(
     /** @param reuseStream solo cambiaron los subtítulos: sirve el mismo video, sin volver a pedirlo. */
     private fun restreamWithChoice(device: DiscoveredDevice, gen: Int, debounceMs: Long = 0L, reuseStream: Boolean = false) {
         val video = currentVideo ?: return
-        if (!reuseStream) pendingRestream = true
+        if (reuseStream) pendingSubtitles = true else pendingRestream = true
         val position = _sessionState.value.positionMs
+        val behindMs = _sessionState.value.liveBehindMs
         synchronized(seekLock) {
             cancelPendingSeek()
             seekInProgress = true
@@ -869,13 +902,18 @@ internal class CastSessionEngine(
                             fail(gen, device, "No se pudo cambiar la calidad: ${e.message}")
                             return@withLock
                         }
-                        val positioned = if (prepared.isHls && !prepared.isLive && position > 0) {
-                            env.seekHls(prepared, position / 1000.0)
-                        } else {
-                            prepared
-                        }
+                        val positioned = seekOrFail(gen, device) {
+                            when {
+                                prepared.isHls && !prepared.isLive && position > 0 -> env.seekHls(prepared, position / 1000.0)
+                                // Quien había retrocedido en un vivo sigue donde estaba, no salta al borde
+                                prepared.isLive && prepared.hls != null && prepared.liveDvrSec > 0 &&
+                                    behindMs > prepared.liveBehindSec * 1000 + LIVE_EDGE_TOLERANCE_MS -> env.seekLiveHls(prepared, behindMs / 1000.0)
+                                else -> prepared
+                            }
+                        } ?: return@withLock
                         if (isCurrent(gen) && seekToken.get() == nextToken) {
                             pendingRestream = false
+                            pendingSubtitles = true // faltan los subtítulos: un salto ahora no los puede perder
                             currentStream = positioned
                             _sessionState.update { it.copy(quality = quality) }
                         }
@@ -885,8 +923,16 @@ internal class CastSessionEngine(
                         val stream = if (subtitles != null) env.withSubtitles(positioned, subtitles) else positioned
                         if (!isCurrent(gen) || seekToken.get() != nextToken) return@withLock
                         warnMissingSubtitles(currentChoice, subtitles)
+                        pendingSubtitles = false
                         currentStream = stream
-                        _sessionState.update { it.copy(quality = quality, positionMs = position) }
+                        _sessionState.update {
+                            it.copy(
+                                quality = quality,
+                                positionMs = position,
+                                liveDvrMs = if (stream.isLive) (stream.liveDvrSec * 1000).toLong() else it.liveDvrMs,
+                                liveBehindMs = if (stream.isLive) (stream.liveBehindSec * 1000).toLong() else it.liveBehindMs
+                            )
+                        }
                         val result = sendStreamToTv(device, stream)
                         if (result is DlnaController.CastResult.Failed) fail(gen, device, result.message)
                         else if (!stream.isHls && position > 0) needsSeek = true
@@ -994,13 +1040,20 @@ internal class CastSessionEngine(
         _failure.value = null
     }
 
+    private fun forgetDevices() {
+        currentDevice = null
+        pendingDevice = null
+        playingDevice = null
+        switching = null
+        muteNextDevice = false
+    }
+
     private fun releaseCast() {
         cancelSleepTimerLocked()
         takeSoundBack()?.let { giveSoundBack -> scope.launch { giveSoundBack() } }
         muteFallbackActive = false
         volumeBeforeMute = null
-        currentDevice = null
-        pendingDevice = null
+        forgetDevices()
         currentStream = null
         env.setAllowedClient(null)
         env.stopScreenMirror()
@@ -1210,12 +1263,11 @@ internal class CastSessionEngine(
             castJob?.cancel()
             castJob = null
             gen = generation.incrementAndGet()
-            device = currentDevice
+            device = currentDevice ?: playingDevice
             activeReport = env.activeReport()
             saveProgress()
             giveSoundBack = takeSoundBack()
-            currentDevice = null
-            pendingDevice = null
+            forgetDevices()
             currentStream = null
             env.setAllowedClient(null)
             cancelSleepTimerLocked()
@@ -1292,6 +1344,7 @@ internal class CastSessionEngine(
                 if (debounceMs > 0) it.copy(positionMs = target)
                 else it.copy(positionMs = target, isBuffering = true)
             }
+            if (resumePendingChange(device, gen, config.choiceDebounceMs)) return
 
             val token = seekToken.incrementAndGet()
             seekJob?.cancel() // si el usuario salta varias veces seguidas, gana el último
@@ -1325,10 +1378,32 @@ internal class CastSessionEngine(
         }
     }
 
+    /**
+     * Un salto cancela la tarea en curso. Si era un cambio de calidad, audio o subtítulos que todavía no
+     * había llegado a la tele, se rearma con ese cambio en la posición nueva: el control ya lo muestra.
+     */
+    private fun resumePendingChange(device: DiscoveredDevice, gen: Int, debounceMs: Long): Boolean {
+        if (!pendingRestream && !pendingSubtitles) return false
+        restreamWithChoice(device, gen, debounceMs, reuseStream = !pendingRestream)
+        return true
+    }
+
+    /** Saltar en un archivo convertido vuelve a abrirlo, y puede fallar: el envío termina con un aviso en vez de cerrar la app. */
+    private suspend fun seekOrFail(gen: Int, device: DiscoveredDevice, seek: suspend () -> MediaStreamServer.Session): MediaStreamServer.Session? =
+        try {
+            seek()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            env.activeReport()?.prepareFailed(e.message ?: e.javaClass.simpleName)
+            fail(gen, device, "No se pudo abrir el video en ese punto: ${e.message}")
+            null
+        }
+
     private suspend fun restreamHls(device: DiscoveredDevice, gen: Int, stream: MediaStreamServer.Session, targetMs: Long) {
         if (!isCurrent(gen)) return
         env.cancelActiveStreams()
-        val next = env.seekHls(stream, targetMs / 1000.0)
+        val next = seekOrFail(gen, device) { env.seekHls(stream, targetMs / 1000.0) } ?: return
         if (!isCurrent(gen)) return
         currentStream = next
         val result = sendStreamToTv(device, next)
@@ -1364,10 +1439,11 @@ internal class CastSessionEngine(
                             (if (ready) "se retoma" else "el Wi-Fi no volvió en ${config.wifiWaitMs / 1000} s, se intenta igual") +
                             if (stream.isLive) " (en vivo)" else " desde ${clock(position)}"
                     )
+                    if (resumePendingChange(device, gen, debounceMs = 0L)) return@launch
                     commandMutex.withLock {
                         if (!isCurrent(gen) || seekToken.get() != token) return@withLock
                         val current = currentStream ?: return@withLock
-                        if (current.hls != null) {
+                        if (current.hls != null || current.convertible != null) {
                             restreamHls(device, gen, current, position)
                         } else {
                             // MP4 / WebSocket / espejo de pantalla: reenvía la misma sesión; si admite salto se aplica luego
@@ -1462,6 +1538,7 @@ internal class CastSessionEngine(
                 if (debounceMs > 0) it.copy(liveBehindMs = target)
                 else it.copy(liveBehindMs = target, isBuffering = true)
             }
+            if (resumePendingChange(device, gen, config.choiceDebounceMs)) return
 
             val token = seekToken.incrementAndGet()
             seekJob?.cancel()
@@ -1478,7 +1555,7 @@ internal class CastSessionEngine(
                         val stream = currentStream ?: return@withLock
                         if (!isCurrent(gen)) return@withLock
                         env.cancelActiveStreams()
-                        val next = env.seekLiveHls(stream, target / 1000.0)
+                        val next = seekOrFail(gen, device) { env.seekLiveHls(stream, target / 1000.0) } ?: return@withLock
                         if (!isCurrent(gen)) return@withLock
                         currentStream = next
                         _sessionState.update {
@@ -1535,9 +1612,23 @@ internal class CastSessionEngine(
     private fun takeSoundBack(): (suspend () -> Unit)? {
         if (!mutedForPhoneAudio) return null
         mutedForPhoneAudio = false
-        val device = currentDevice ?: return null
+        val device = currentDevice ?: playingDevice ?: return null
         val volume = if (muteFallbackActive) volumeBeforeMute?.takeIf { it > 0 } ?: 25 else null
         return { if (volume != null) env.setVolume(device, volume) else env.setMute(device, false) }
+    }
+
+    /** Antes de mandar a otra tele con el sonido en el celular: a la anterior se le devuelve. */
+    private fun moveSoundTo(device: DiscoveredDevice) {
+        val old = playingDevice?.takeIf { it.id != device.id } ?: return
+        if (!mutedForPhoneAudio) return
+        takeSoundBack()?.let { giveSoundBack -> scope.launch { giveSoundBack() } }
+        muteNextDevice = true
+    }
+
+    private fun muteIfSoundIsOnPhone() {
+        if (!muteNextDevice) return
+        muteNextDevice = false
+        setMuted(true, forPhoneAudio = true)
     }
 
     fun toggleMute() {
@@ -1545,6 +1636,7 @@ internal class CastSessionEngine(
     }
 
     fun setMuted(muted: Boolean, forPhoneAudio: Boolean = false) {
+        if (!muted) muteNextDevice = false
         if (currentDevice == null) return
         mutedForPhoneAudio = muted && forPhoneAudio
         muteChangedAt = env.nowMs()
@@ -1606,5 +1698,6 @@ internal class CastSessionEngine(
         private const val DEFAULT_TITLE = "Video de Castly"
         const val SCREEN_MIRROR_URI = "castly://screen-mirror"
         const val PREVIOUS_CAST_TTL_MS = 180_000L
+        private const val LIVE_EDGE_TOLERANCE_MS = 5_000L
     }
 }

@@ -104,6 +104,16 @@ class CastSessionEngineTest {
         val castCalls = CopyOnWriteArrayList<String>()
         val seekCalls = CopyOnWriteArrayList<Long>()
         val seekHlsCalls = CopyOnWriteArrayList<Double>()
+        /** Para que el salto falle, como un archivo convertido cuyo enlace venció. */
+        var onSeekHls: () -> Unit = {}
+        val seekLiveCalls = CopyOnWriteArrayList<Double>()
+        override fun seekLiveHls(session: MediaStreamServer.Session, behindSec: Double): MediaStreamServer.Session {
+            seekLiveCalls += behindSec
+            return session.copy(id = "vivo-${behindSec.toInt()}", liveBehindSec = behindSec)
+        }
+        /** A qué tele se le cambió el mudo, en orden. */
+        val mutedDevices = CopyOnWriteArrayList<Pair<String, Boolean>>()
+        val stoppedDevices = CopyOnWriteArrayList<String>()
         val prepareChoices = CopyOnWriteArrayList<Pair<StreamChoice, Int?>>()
         val rememberedChoices = CopyOnWriteArrayList<Pair<String?, StreamChoice>>()
         val setVolumeCalls = CopyOnWriteArrayList<Int>()
@@ -182,6 +192,7 @@ class CastSessionEngineTest {
         override suspend fun getMute(device: DiscoveredDevice) = currentMuted
         override suspend fun setMute(device: DiscoveredDevice, muted: Boolean): Boolean {
             setMuteCalls += muted
+            mutedDevices += device.id to muted
             return setMuteResult
         }
         override suspend fun play(device: DiscoveredDevice) = true
@@ -190,7 +201,10 @@ class CastSessionEngineTest {
             seekCalls += positionMs
             return true
         }
-        override suspend fun stopRenderer(device: DiscoveredDevice) = onStopRenderer(device)
+        override suspend fun stopRenderer(device: DiscoveredDevice): Boolean {
+            stoppedDevices += device.id
+            return onStopRenderer(device)
+        }
 
         override fun ensureStreamServer(onPhoneNetworkDrop: () -> Unit, onPageRelay: () -> Unit) {
             serverStarted.incrementAndGet()
@@ -215,6 +229,7 @@ class CastSessionEngineTest {
         override fun setContentType(session: MediaStreamServer.Session, mimeType: String) {}
         override fun seekHls(session: MediaStreamServer.Session, targetSec: Double): MediaStreamServer.Session {
             seekHlsCalls += targetSec
+            onSeekHls()
             return session.copy(id = "seek-${targetSec.toInt()}", startOffsetSec = targetSec)
         }
         override fun withSubtitles(session: MediaStreamServer.Session, track: Subtitles.Track?) =
@@ -560,10 +575,9 @@ class CastSessionEngineTest {
         awaitUntil { hlsEnv.sessionStateActiveOrPolled(hlsEngine, 20_000L) }
 
         hlsEnv.hasLan = false
-        val dropStarted = AtomicBoolean(false)
         hlsEngine.onPhoneNetworkDrop()
-        dropStarted.set(true)
-        delay(25)
+        delay(60)
+        assertEquals("sin Wi-Fi no se reenvía", 1, hlsEnv.castCalls.size)
         hlsEnv.hasLan = true
         awaitUntil { hlsEnv.seekHlsCalls.isNotEmpty() && hlsEnv.castCalls.size == 2 }
         assertEquals(listOf(17.0), hlsEnv.seekHlsCalls)
@@ -685,7 +699,12 @@ class CastSessionEngineTest {
                 watcherFactory = { PlaybackWatcher(lostAfterMs = 80L) }
             )
         )
+        // El primero anda; el segundo es el lento, y el vigilante no puede arrastrar los tiempos del anterior
+        env.transportInfo = DlnaController.TransportInfo("PLAYING", "OK")
         engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS))
+        awaitUntil { engine.sessionState.value.isPlaying }
+        env.transportInfo = null
+        engine.castTo(testDevice(), VideoUrl("https://cdn/w.m3u8", StreamType.HLS))
         delay(60)
         assertNull(engine.failure.value)
         assertTrue(engine.sessionState.value.isCasting)
@@ -867,6 +886,73 @@ class CastSessionEngineTest {
         assertEquals("Video 2", engine.sessionState.value.videoTitle)
         assertNull(engine.failure.value)
         assertEquals(0, env.serverStopped.get())
+    }
+
+    @Test
+    fun `un salto que falla avisa en vez de cerrar la app`() = runBlocking {
+        val env = FakeCastEnvironment().apply { onSeekHls = { throw java.io.IOException("venció el enlace") } }
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "V"))
+        awaitUntil { env.castCalls.size == 1 && engine.sessionState.value.canSeek }
+        engine.seekTo(40_000L)
+        awaitUntil { !engine.sessionState.value.isCasting }
+        assertTrue(engine.sessionState.value.error.orEmpty().contains("venció el enlace"))
+    }
+
+    @Test
+    fun `saltar justo despues de cambiar la calidad no pierde el cambio`() = runBlocking {
+        val env = FakeCastEnvironment()
+        val engine = newEngine(env, EngineConfig(ioDispatcher = Dispatchers.Default, pollIntervalMs = 15L, choiceDebounceMs = 150L))
+        engine.castTo(testDevice(), VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "V"))
+        awaitUntil { env.castCalls.size == 1 && engine.sessionState.value.canSeek }
+        engine.changeChoice(StreamChoice(maxHeight = 480))
+        engine.seekTo(40_000L)
+        awaitUntil { env.castCalls.size == 2 }
+        assertEquals(480, env.prepareChoices.last().first.maxHeight)
+        assertEquals(40.0, env.seekHlsCalls.last(), 0.01)
+    }
+
+    @Test
+    fun `detener mientras se busca el siguiente para la tele y le devuelve el sonido`() = runBlocking {
+        val env = FakeCastEnvironment().apply { queue += VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Dos") }
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), VideoUrl("https://cdn/1.m3u8", StreamType.HLS, title = "Uno"))
+        engine.setMuted(true, forPhoneAudio = true)
+        awaitUntil { env.setMuteCalls.lastOrNull() == true }
+        env.onFreshVideo = { kotlinx.coroutines.awaitCancellation() }
+        engine.playNext()
+        engine.stop()
+        awaitUntil { env.stoppedDevices.isNotEmpty() }
+        assertEquals("tv-1" to false, env.mutedDevices.last())
+    }
+
+    @Test
+    fun `volver atras mientras se busca el siguiente lo deja en la cola`() = runBlocking {
+        val dos = VideoUrl("https://cdn/2.m3u8", StreamType.HLS, title = "Dos")
+        val tres = VideoUrl("https://cdn/3.m3u8", StreamType.HLS, title = "Tres")
+        val env = FakeCastEnvironment().apply { queue += listOf(dos, tres) }
+        val engine = newEngine(env)
+        engine.castTo(testDevice(), VideoUrl("https://cdn/1.m3u8", StreamType.HLS, title = "Uno"))
+        awaitUntil { env.castCalls.size == 1 }
+        env.onFreshVideo = { if (it.title == "Dos") kotlinx.coroutines.awaitCancellation() else it }
+        engine.playNext()
+        engine.playPrevious()
+        awaitUntil { env.castCalls.size == 2 }
+        assertEquals("Uno", engine.sessionState.value.videoTitle)
+        assertEquals(listOf("Dos", "Tres"), env.queue.map { it.title })
+    }
+
+    @Test
+    fun `al cambiar de tele el sonido vuelve a la anterior y se calla la nueva`() = runBlocking {
+        val env = FakeCastEnvironment()
+        val engine = newEngine(env)
+        val video = VideoUrl("https://cdn/v.m3u8", StreamType.HLS, title = "V")
+        engine.castTo(testDevice(), video)
+        engine.setMuted(true, forPhoneAudio = true)
+        awaitUntil { env.mutedDevices.size == 1 }
+        engine.startCast(testDevice().copy(id = "tv-2"), video)
+        awaitUntil { env.mutedDevices.size == 3 }
+        assertEquals(setOf("tv-1" to false, "tv-2" to true), env.mutedDevices.drop(1).toSet())
     }
 
     @Test

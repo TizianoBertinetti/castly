@@ -146,7 +146,7 @@ fun CastDeviceSheet(
     var conversionTouched by remember { mutableStateOf(false) }
     val subtitlesDefault = remember { AppSettings.subtitlesEnabled.value }
     val pickLocalSubtitle = rememberLocalSubtitlePicker { uri, label ->
-        choice = choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label)
+        choice = choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label, subtitleOffsetMs = 0L)
         subtitlesTouched = true
     }
 
@@ -441,6 +441,7 @@ fun CastDeviceSheet(
                                 if (next.conversion != choice.conversion) conversionTouched = true
                                 if (next.subtitles != choice.subtitles ||
                                     next.subtitleUrl != choice.subtitleUrl ||
+                                    next.subtitleLabel != choice.subtitleLabel ||
                                     next.subtitleOffsetMs != choice.subtitleOffsetMs
                                 ) {
                                     subtitlesTouched = true

@@ -62,6 +62,8 @@ internal object PhoneAudioDrift {
     const val RESYNC_THRESHOLD_MS = 450L
     const val LARGE_JUMP_MS = 2_000L
     const val RESYNC_COOLDOWN_MS = 1_500L
+    /** Con la pantalla apagada se le pregunta a la tele cada 4 s o más: hasta acá se calcula por dónde va. */
+    const val MAX_PROJECTION_MS = 10_000L
 
     fun clampOffset(offsetMs: Long): Long = offsetMs.coerceIn(MIN_OFFSET_MS, MAX_OFFSET_MS)
 
@@ -73,7 +75,7 @@ internal object PhoneAudioDrift {
         elapsedSincePollMs: Long = 0L,
         tvPlaying: Boolean = true
     ): Long {
-        val projected = tvPositionMs + if (tvPlaying && elapsedSincePollMs in 1L..3_000L) elapsedSincePollMs else 0L
+        val projected = tvPositionMs + if (tvPlaying && elapsedSincePollMs > 0L) elapsedSincePollMs.coerceAtMost(MAX_PROJECTION_MS) else 0L
         val raw = projected + offsetMs
         val maxPos = if (durationMs > 0L) durationMs else Long.MAX_VALUE
         return raw.coerceIn(0L, maxPos)
@@ -127,6 +129,8 @@ object PhoneAudioSync {
     private var player: ExoPlayer? = null
     private var loadedSourceKey: String? = null
     private var mutedTvByUs = false
+    /** Se sacaron los auriculares o sonó otra app: no se reanuda solo, saldría por el parlante. */
+    private var pausedLocally = false
     private var lastTvPositionMs = 0L
     private var lastTvPollRealtimeMs = 0L
     private var lastResyncRealtimeMs = 0L
@@ -212,6 +216,7 @@ object PhoneAudioSync {
     }
 
     private fun disableLocked(restoreTvMute: Boolean) {
+        pausedLocally = false
         syncJob?.cancel()
         syncJob = null
         driftJob?.cancel()
@@ -301,12 +306,13 @@ object PhoneAudioSync {
             exo.seekTo(targetMs)
             lastResyncRealtimeMs = SystemClock.elapsedRealtime()
         }
-        exo.playWhenReady = session.isPlaying && !session.isBuffering
+        exo.playWhenReady = session.isPlaying && !session.isBuffering && !pausedLocally
         exo.prepare()
     }
 
     private fun applySessionState(session: CastSessionState) {
         val exo = player ?: return
+        if (pausedLocally) return
         val shouldPlay = session.isPlaying && !session.isBuffering
         if (exo.playWhenReady != shouldPlay) {
             exo.playWhenReady = shouldPlay
@@ -377,6 +383,17 @@ object PhoneAudioSync {
                         isPlaying = playbackState == Player.STATE_READY && exo.playWhenReady,
                         error = if (playbackState == Player.STATE_READY) null else it.error
                     )
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady || !_state.value.enabled) return
+                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY &&
+                    reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+                ) return
+                pausedLocally = true
+                _state.update {
+                    it.copy(isPlaying = false, error = "El audio del celular quedó en pausa. Apagalo y volvé a prenderlo para seguir escuchando.")
                 }
             }
 

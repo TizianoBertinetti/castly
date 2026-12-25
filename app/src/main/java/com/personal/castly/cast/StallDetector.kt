@@ -48,6 +48,13 @@ internal class StallDetector(
             actedOnThisStall = false
             return false
         }
+        // Retrocedieron con el control de la tele (el 0:00 es pasajero en algunas al cargar)
+        if (positionMs in 1 until lastPosition - REWIND_MS) {
+            lastPosition = positionMs
+            lastAdvanceAt = now
+            stalledSince = -1L
+            return false
+        }
         // Hasta que arranca, el TV todavía está cargando: eso no es trabarse
         if (!sawProgress || lastAdvanceAt < 0) return false
         val stuckFor = now - lastAdvanceAt
@@ -64,5 +71,9 @@ internal class StallDetector(
             return true
         }
         return false
+    }
+
+    private companion object {
+        const val REWIND_MS = 5_000L
     }
 }

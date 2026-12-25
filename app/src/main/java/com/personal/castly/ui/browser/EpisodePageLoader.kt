@@ -113,6 +113,7 @@ internal object EpisodePageLoader {
                 if (renderGone) return null
                 val elapsed = SystemClock.elapsedRealtime() - started
                 val best = catalog.videos.firstOrNull { it.type != StreamType.WEBSOCKET && it.type != StreamType.UNKNOWN }
+                if (best == null) firstSeenAt = 0L // el que había se descartó (era solo audio): la espera empieza de nuevo
                 if (best != null) {
                     if (firstSeenAt == 0L) firstSeenAt = elapsed
                     val settle = if (best.type == StreamType.MP4) SETTLE_FILE_MS else SETTLE_ADAPTIVE_MS

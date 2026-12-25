@@ -568,7 +568,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
         connection: StreamStats.Connection?,
         cueAt: ((Long) -> String?)?
     ) {
-        val startMs = resumeIndex.locate(fromByte)?.first?.takeIf { fromByte > 0 } ?: (startSec * 1000).toLong()
+        val startMs = resumeIndex.locate(fromByte)?.first?.takeIf { fromByte > 0 } ?: Math.round(startSec * 1000)
         pump(out, cancelled, true, resumeIndex, fromByte, 0L, connection, PREFETCH_PIECES, produce = { queue ->
             withConversionSlot(true, cancelled) {
                 val continuity = TsContinuity()

@@ -108,11 +108,12 @@ fun CastlyNavHost(
     }
 
     LaunchedEffect(sharedVideoUri) {
+        // Avisar que se atendió pone la clave en null y cancela este efecto: va al final de cada salida
         val uri = sharedVideoUri ?: return@LaunchedEffect
-        onSharedVideoHandled()
         val source = withContext(Dispatchers.IO) { LocalMediaReader.openMediaSource(context, uri) }
         if (source == null) {
             Toast.makeText(context, "No se pudo abrir el video compartido", Toast.LENGTH_LONG).show()
+            onSharedVideoHandled()
             return@LaunchedEffect
         }
         val video = VideoUrl(
@@ -131,6 +132,7 @@ fun CastlyNavHost(
         } else {
             pendingSharedVideo = video
         }
+        onSharedVideoHandled()
     }
 
     CompositionLocalProvider(LocalTour provides tour) {

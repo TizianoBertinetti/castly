@@ -45,7 +45,7 @@ internal class LiveSubtitles(
                 val live = poll()
                 failures = 0
                 live ?: return
-            } catch (e: IOException) {
+            } catch (e: Exception) { // es un hilo suelto: lo que no se atrape acá cierra la app
                 failures++
                 Log.w(TAG, "Subtítulos en vivo: ${e.message}")
                 RETRY_MS
@@ -70,7 +70,7 @@ internal class LiveSubtitles(
             lastSequence = segment.sequence
             val found = try {
                 loader.liveCues(segment, headers, keys, inits)
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 Log.w(TAG, "Se perdió un pedazo de subtítulos: ${e.message}")
                 continue
             }

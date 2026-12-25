@@ -172,7 +172,7 @@ fun RemoteControlSheet(
     var showTvRemote by remember { mutableStateOf(false) }
 
     val pickLocalSubtitle = rememberLocalSubtitlePicker { uri, label ->
-        CastManager.changeChoice(choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label))
+        CastManager.changeChoice(choice.copy(subtitles = true, subtitleUrl = uri, subtitleLabel = label, subtitleOffsetMs = 0L))
     }
 
     var prevNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }

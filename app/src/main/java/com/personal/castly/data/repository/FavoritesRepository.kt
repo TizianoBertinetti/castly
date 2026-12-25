@@ -6,6 +6,7 @@ import com.personal.castly.data.db.FavoriteCategory
 import com.personal.castly.data.db.FavoriteDao
 import com.personal.castly.data.db.FavoriteEntity
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 
 class FavoritesRepository internal constructor(private val dao: FavoriteDao) {
 
@@ -21,7 +22,7 @@ class FavoritesRepository internal constructor(private val dao: FavoriteDao) {
     suspend fun addFavorite(title: String, url: String, category: FavoriteCategory) {
         val normalized = normalizeUrl(url)
         val matches = dao.getAll().filter { normalizeUrl(it.url) == normalized }
-        val keepId = matches.firstOrNull()?.id ?: normalized.hashCode().toString()
+        val keepId = matches.firstOrNull()?.id ?: UUID.randomUUID().toString()
         matches.drop(1).forEach { dao.deleteById(it.id) }
         dao.insert(FavoriteEntity(id = keepId, title = title.trim(), url = normalized, category = category))
     }

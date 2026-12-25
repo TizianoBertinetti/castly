@@ -101,7 +101,7 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
 
     override fun needs(conversion: Conversion, hasSubtitles: Boolean): Boolean =
         (conversion.burnSubtitles && hasSubtitles) || tracks.any {
-            conversion.convertsAudio(it.es) || (conversion.mode == ConvertMode.ALL && it.es.kind == EsKind.VIDEO && it.es.streamType != EsTrack.STREAM_H264)
+            (conversion.mode != ConvertMode.NONE && conversion.convertsAudio(it.es)) || (conversion.mode == ConvertMode.ALL && it.es.kind == EsKind.VIDEO && it.es.streamType != EsTrack.STREAM_H264)
         }
 
     override fun startBefore(sec: Double): Double {
@@ -111,7 +111,8 @@ internal class ExtractedFile(private val size: Long, private val open: (Long) ->
         return try {
             extractor.selectTrack(tracks.first().index)
             extractor.seekTo((sec * 1_000_000).toLong(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            extractor.sampleTime.coerceAtLeast(0) / 1_000_000.0
+            // Para arriba y en ms enteros: truncado, la próxima búsqueda caería en el cuadro clave anterior
+            (extractor.sampleTime.coerceAtLeast(0) + 999) / 1_000 / 1_000.0
         } finally {
             opened.close()
         }

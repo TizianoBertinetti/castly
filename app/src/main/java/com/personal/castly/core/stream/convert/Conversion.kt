@@ -26,7 +26,9 @@ data class Conversion(
     val isActive: Boolean get() = mode != ConvertMode.NONE || burnSubtitles
 
     fun convertsAudio(track: EsTrack): Boolean =
-        mode != ConvertMode.NONE && track.kind == EsKind.AUDIO && track.streamType !in TV_AUDIO
+        track.kind == EsKind.AUDIO && track.streamType !in TV_AUDIO &&
+            // Al dibujar subtítulos se arma un MPEG-TS: lo que ahí no entra se convierte igual, o la tele queda muda
+            (mode != ConvertMode.NONE || (burnSubtitles && track.streamType == EsTrack.STREAM_NEEDS_CONVERSION))
 
     fun convertsVideo(track: EsTrack, hasSubtitles: Boolean): Boolean =
         track.kind == EsKind.VIDEO &&

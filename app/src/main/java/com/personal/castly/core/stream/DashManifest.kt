@@ -426,6 +426,13 @@ object DashManifest {
 
         val multiPeriodVod = !parsed.isLive && activePeriods.size > 1
 
+        // Los avisos suelen ir sin cifrar y la película con DRM: mandar solo los avisos sería engañoso
+        val (playable, locked) = activePeriods.filter { p -> p.representations.any { it.kind == TrackKind.VIDEO } }
+            .partition { pickVideoRep(it.representations, maxHeight) != null }
+        if (!parsed.isLive && locked.sumOf { it.durationSec ?: 0.0 } > playable.sumOf { it.durationSec ?: 0.0 }) {
+            throw IOException("el video está protegido con DRM y no se puede enviar al TV")
+        }
+
         for ((periodIdx, period) in activePeriods.withIndex()) {
             val videoRep = pickVideoRep(period.representations, maxHeight) ?: continue
             if (chosenPrimaryVideo == null) chosenPrimaryVideo = videoRep
@@ -1002,9 +1009,7 @@ object DashManifest {
     }
 
     internal fun resolveUrl(base: String, ref: String): String {
-        val clean = ref.trim()
-        if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) return clean
-        return URI(base).resolve(clean.replace(" ", "%20")).toString()
+        return HlsPlaylist.resolve(base, ref.trim())
     }
 
     private fun classifyKind(contentType: String?, mimeType: String?, codecs: String?): TrackKind {

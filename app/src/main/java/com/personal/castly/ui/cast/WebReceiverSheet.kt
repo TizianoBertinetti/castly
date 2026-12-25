@@ -111,16 +111,8 @@ fun WebReceiverSheet(
             onDispose { }
         } else {
             wifiMissing = false
-            val job = scope.launch(Dispatchers.IO) {
-                val info = CastManager.openWebReceiverPairing()
-                withContext(Dispatchers.Main) {
-                    wifiMissing = info == null
-                }
-            }
-            onDispose {
-                job.cancel()
-                scope.launch(Dispatchers.IO) { CastManager.closeWebReceiverPairing() }
-            }
+            CastManager.openWebReceiverPairing { info -> wifiMissing = info == null }
+            onDispose { CastManager.closeWebReceiverPairingLater() }
         }
     }
 

@@ -125,7 +125,9 @@ object ChromecastDiscovery {
         val activeCleanups = ConcurrentHashMap.newKeySet<() -> Unit>()
         val tvProbes = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
 
-        fun registerDevice(device: DiscoveredDevice) {
+        fun registerDevice(resolved: DiscoveredDevice) {
+            // La respuesta por mDNS no sabe si es Google TV: no tiene que borrar lo que ya se averiguó
+            val device = resolved.copy(androidTvRemote = resolved.androidTvRemote || devices[resolved.id]?.androidTvRemote == true)
             devices[device.id] = device
             if (found.putIfAbsent(device.id, device) == null) {
                 onUpdate(sorted(found.values))

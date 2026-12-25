@@ -112,6 +112,9 @@ open class VideoSnifferClient(
             override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? = null
         }
 
+        /** "seg12", "chunk_3": pedazos, no «perseguidos» ni «el-segundo-acto». */
+        private val SUBTITLE_PIECE = Regex("(^|[-_.])(seg|segment|chunk|frag|fragment)[-_.]?\\d+")
+
         /**
          * Un archivo de subtítulos suelto (.vtt, .srt, .ass, .ttml). No los pedazos de un HLS de subtítulos
          * (esos se toman del master) ni las miniaturas de la barra, que también vienen en .vtt.
@@ -120,7 +123,7 @@ open class VideoSnifferClient(
             val path = url.substringBefore('?').substringBefore('#').lowercase()
             if (SUBTITLE_EXTENSIONS.none { path.endsWith(it) }) return false
             val name = path.substringAfterLast('/')
-            return listOf("thumb", "sprite", "preview", "storyboard", "seg", "chunk", "fragment").none { it in name }
+            return listOf("thumb", "sprite", "preview", "storyboard").none { it in name } && !SUBTITLE_PIECE.containsMatchIn(name)
         }
 
         /**
