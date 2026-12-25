@@ -115,5 +115,8 @@ class SubtitleLoaderTest {
         // Un solo reloj para todos: las líneas ya traen el momento del video
         val shared = loader.align(listOf(piece(0, null), piece(6, 10_000, hola), piece(12, 10_000, hola)))
         assertEquals(listOf(1_000L, 1_000L), shared.flatten().map { it.startMs })
+        // En MP4, si no bajó el primer pedazo, el segundo sigue empezando a los 6 s
+        val mp4 = SubtitleLoader.Piece(listOf(Subtitles.Cue(7_000, 8_000, "hola")), null, 6_000L).apply { elapsedMs = 6_000L }
+        assertEquals(listOf(7_000L), loader.align(listOf(mp4)).flatten().map { it.startMs })
     }
 }

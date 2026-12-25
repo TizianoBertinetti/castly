@@ -288,7 +288,7 @@ object PhoneAudioSync {
         loadedSourceKey = key
 
         releasePlayer()
-        val exo = createAudioOnlyPlayer(ctx, video, targetUrl)
+        val exo = createAudioOnlyPlayer(ctx, video, targetUrl, choice.audioKey)
         player = exo
         if (session.canSeek && session.positionMs > 0L) {
             val targetMs = PhoneAudioDrift.computeTargetPositionMs(
@@ -344,12 +344,14 @@ object PhoneAudioSync {
         lastResyncRealtimeMs = now
     }
 
-    private fun createAudioOnlyPlayer(ctx: Context, video: VideoUrl, targetUrl: String): ExoPlayer {
+    private fun createAudioOnlyPlayer(ctx: Context, video: VideoUrl, targetUrl: String, audioKey: String?): ExoPlayer {
         val trackSelector = DefaultTrackSelector(ctx).apply {
             setParameters(
                 buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    // El mismo idioma que suena en la tele ("es" o "es|castellano")
+                    .setPreferredAudioLanguage(audioKey?.substringBefore('|'))
             )
         }
         val dataSourceFactory = buildDataSourceFactory(ctx, video)

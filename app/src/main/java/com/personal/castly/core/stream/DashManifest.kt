@@ -909,7 +909,9 @@ object DashManifest {
         // Si el MPD no declaró Initialization range, la cabecera ftyp+moov precede al primer segmento
         val effectiveInitRange = initRange ?: run {
             val firstMediaStart = refs.first().range.first
-            if (firstMediaStart > 0L) 0L until minOf(probeRange.first, firstMediaStart) else null
+            // Si tampoco dijo dónde está el índice, se buscó desde 0: la cabecera llega hasta el primer segmento
+            val end = if (probeRange.first > 0L) minOf(probeRange.first, firstMediaStart) else firstMediaStart
+            if (end > 0L) 0L until end else null
         }
         val initMap = HlsInitMap(mediaUrl, effectiveInitRange)
         val segments = refs.take(MAX_DASH_SEGMENTS).mapIndexed { i, ref ->

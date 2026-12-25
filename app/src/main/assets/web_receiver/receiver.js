@@ -154,6 +154,13 @@
 
   function httpJson(method, url, bodyObj, token, timeoutMs, callback) {
     var xhr = new XMLHttpRequest();
+    // Un corte dispara onreadystatechange y además onerror: se avisa una sola vez
+    var done = false;
+    function finish(status, data) {
+      if (done) return;
+      done = true;
+      callback(status, data);
+    }
     xhr.open(method, url, true);
     if (timeoutMs > 0) xhr.timeout = timeoutMs;
     if (token) xhr.setRequestHeader("X-Castly-Token", token);
@@ -170,13 +177,13 @@
           parsed = null;
         }
       }
-      callback(xhr.status, parsed);
+      finish(xhr.status, parsed);
     };
     xhr.ontimeout = function () {
-      callback(0, null);
+      finish(0, null);
     };
     xhr.onerror = function () {
-      callback(0, null);
+      finish(0, null);
     };
     xhr.send(bodyObj !== null && bodyObj !== undefined ? JSON.stringify(bodyObj) : null);
     return xhr;
@@ -599,6 +606,7 @@
 
   function handleRemoteDisconnect(reason) {
     polling = false;
+    clearTimeout(pollTimer);
     if (pollXhr) {
       try { pollXhr.abort(); } catch (e) {}
       pollXhr = null;
@@ -675,6 +683,8 @@
     }
   }
 
+  var pollTimer = null;
+
   function pollLoop() {
     if (!polling || !authToken) return;
     pollXhr = httpJson("GET", "/tv/poll?since=" + encodeURIComponent(String(lastSeq)), null, authToken, 20000, function (status, data) {
@@ -706,7 +716,7 @@
         pollLoop();
         return;
       }
-      setTimeout(pollLoop, pollBackoffMs);
+      pollTimer = setTimeout(pollLoop, pollBackoffMs);
       pollBackoffMs = Math.min(4000, pollBackoffMs * 2);
     });
   }

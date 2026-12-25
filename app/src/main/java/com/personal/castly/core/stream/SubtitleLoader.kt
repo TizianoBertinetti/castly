@@ -89,7 +89,8 @@ internal class SubtitleLoader(private val upstream: UpstreamClient) {
      */
     internal fun align(pieces: List<Piece>): List<List<Subtitles.Cue>> {
         // En MP4 los cues ya vienen en el reloj del video, que puede no arrancar en cero
-        pieces.firstOrNull()?.mp4StartMs?.takeIf { it > 0L }?.let { start ->
+        // (si faltan los primeros pedazos, se descuenta lo que duraban)
+        pieces.firstOrNull { it.mp4StartMs != null }?.let { it.mp4StartMs!! - it.elapsedMs }?.takeIf { it > 0L }?.let { start ->
             return pieces.map { p -> p.cues.map { it.copy(startMs = it.startMs - start, endMs = it.endMs - start) } }
         }
         val timed = pieces.filter { it.clockMs != null }

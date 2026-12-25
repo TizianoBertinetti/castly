@@ -148,11 +148,13 @@ object FaviconStore {
      * (`/favicon.ico` o `<link rel="icon">` del HTML raíz) en [Dispatchers.IO].
      */
     suspend fun fetchIfMissing(url: String?): Bitmap? {
-        getCached(url)?.let { return it }
         val key = hostKey(url) ?: return null
+        synchronized(lock) { memoryCache[key] }?.let { return it }
+        // El disco se lee afuera del hilo de la ventana: al abrir se piden todos los sitios juntos
+        withContext(Dispatchers.IO) { getCached(url) }?.let { return it }
         if (key in failedHosts) return null
         val baseUrl = canonicalBaseUrl(url) ?: return null
-        if (!inFlightKeys.add(key)) return getCached(url)
+        if (!inFlightKeys.add(key)) return synchronized(lock) { memoryCache[key] }
 
         return try {
             fetchLimiter.withPermit {

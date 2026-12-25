@@ -199,7 +199,11 @@ internal class ScreenMirrorController(
         audioPcmThread?.interrupt()
         audioOutThread?.interrupt()
 
-        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.stop() } // destraba el read()
+        // Los codificadores se sueltan recién cuando nadie los está leyendo: antes podía cerrarse la app
+        for (thread in listOf(videoThread, audioPcmThread, audioOutThread)) {
+            if (thread != null && thread !== Thread.currentThread()) runCatching { thread.join(THREAD_EXIT_MS) }
+        }
         runCatching { audioRecord?.release() }
         audioRecord = null
 
@@ -520,6 +524,7 @@ internal class ScreenMirrorController(
         private const val TAG = "ScreenMirrorCtrl"
         private const val CODEC_POLL_US = 20_000L
         private const val REPEAT_FRAME_US = 1_000_000L
+        private const val THREAD_EXIT_MS = 400L
         private const val RESIZE_DEBOUNCE_MS = 250L
         private const val AUDIO_SAMPLE_RATE = 44_100
         private const val AUDIO_CHANNELS = 2

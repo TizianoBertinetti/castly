@@ -106,7 +106,9 @@ object ChromecastDiscovery {
             avTransportControlUrl = "",
             renderingControlUrl = "",
             connectionManagerControlUrl = "",
-            server = "Google Cast ($model)"
+            server = "Google Cast ($model)",
+            // Esta prueba no mira si es Google TV: se conserva lo que ya se sabía
+            androidTvRemote = devices["${CastV2Protocol.CAST_DEVICE_ID_PREFIX}${endpoint.deviceId}"]?.androidTvRemote == true
         )
         devices[device.id] = device
         return device

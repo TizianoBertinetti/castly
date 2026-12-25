@@ -32,7 +32,7 @@ internal class FrameRenderer(private val rotation: Int) {
     private var encoderSurface: Surface? = null
 
     private val frames = Semaphore(0)
-    private val callbacks = HandlerThread("cuadros-convertidos").apply { start() }
+    private val callbacks = HandlerThread("cuadros-convertidos")
     private val videoTexture: Int
     private val surfaceTexture: SurfaceTexture
     /** Donde escribe el decodificador. */
@@ -82,6 +82,7 @@ internal class FrameRenderer(private val rotation: Int) {
         videoProgram = program("#extension GL_OES_EGL_image_external : require\n", "samplerExternalOES")
         textProgram = program("", "sampler2D")
         surfaceTexture = SurfaceTexture(videoTexture)
+        callbacks.start() // al final: si algo de arriba falla, no queda un hilo suelto
         surfaceTexture.setOnFrameAvailableListener({ frames.release() }, Handler(callbacks.looper))
         decoderSurface = Surface(surfaceTexture)
     }

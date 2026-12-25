@@ -97,6 +97,8 @@ object AndroidTvRemoteController {
         val target = device ?: return
         setPhase(AndroidTvRemotePhase.CONNECTING)
         launchStep {
+            // Al pedir otro código, el intento anterior se corta: si no, la tele sigue esperando el viejo
+            runCatching { pairing?.close() }
             val p = AndroidTvPairing(target.address, identity())
             pairing = p
             p.start(clientName = "Castly (${Build.MODEL})")

@@ -239,6 +239,11 @@ class DashManifestTest {
         assertEquals(anchor..(anchor + 999L), sbSelected.videoPlaylist.segments[0].byteRange)
         assertEquals((anchor + 1_000L)..(anchor + 2_499L), sbSelected.videoPlaylist.segments[1].byteRange)
         assertEquals(0L..399L, sbSelected.videoPlaylist.initByteRange)
+
+        // Sin decir dónde están el índice ni la cabecera: todo lo que hay antes del primer segmento es cabecera
+        val bareMpd = sidxMpd.replace(Regex("<SegmentBase.*</SegmentBase>", RegexOption.DOT_MATCHES_ALL), "<SegmentBase/>")
+        val bare = DashManifest.selectAndBuild(DashManifest.parse(bareMpd, "https://cdn.example.com/p.mpd")) { _, _ -> sidxBytes }
+        assertEquals(0L until sidxBytes.size.toLong(), bare.videoPlaylist.initByteRange)
     }
 
     @Test

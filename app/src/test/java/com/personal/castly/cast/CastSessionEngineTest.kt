@@ -1395,5 +1395,12 @@ class CastSessionEngineTest {
         engine.startRecast(testDevice(), VideoUrl("https://cdn/b.m3u8", StreamType.HLS, title = "B"))
         awaitUntil { env.castCalls.size == 2 }
         assertTrue(env.progressUpdates.any { it.first == 50_000L })
+
+        // Lo mismo al mandar otro video desde el navegador, que es otro camino
+        awaitUntil { engine.sessionState.value.positionMs == 50_000L }
+        env.progressUpdates.clear()
+        engine.startCast(testDevice(), VideoUrl("https://cdn/c.m3u8", StreamType.HLS, title = "C"))
+        awaitUntil { env.castCalls.size == 3 }
+        assertTrue(env.progressUpdates.any { it.first == 50_000L })
     }
 }

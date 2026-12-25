@@ -3,6 +3,7 @@ package com.personal.castly.cast
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -47,6 +48,15 @@ class SsdpDescriptorParseTest {
           </device>
         </root>
     """.trimIndent()
+
+    @Test
+    fun `una descripcion gigante se corta en vez de llenar la memoria`() {
+        assertEquals("<root/>", SsdpDiscovery.readDescription("<root/>".byteInputStream()))
+        val endless = object : java.io.InputStream() {
+            override fun read(): Int = 'a'.code
+        }
+        assertTrue(runCatching { SsdpDiscovery.readDescription(endless) }.exceptionOrNull() is java.io.IOException)
+    }
 
     @Test
     fun `cada servicio usa su propio controlURL aunque RenderingControl este primero`() {

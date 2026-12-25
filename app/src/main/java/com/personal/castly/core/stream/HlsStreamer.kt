@@ -763,6 +763,7 @@ class HlsStreamer internal constructor(private val upstream: UpstreamClient, pri
                             stats?.sourceEnded("No se pudo convertir el video: ${e.message}")
                             throw e
                         }
+                        droppedInARow = 0
                         forceDiscontinuity = false
                         nextSeq = segment.sequence + 1
                         continue

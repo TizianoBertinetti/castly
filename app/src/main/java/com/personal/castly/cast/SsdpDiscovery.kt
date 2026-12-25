@@ -8,7 +8,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -39,6 +41,7 @@ object SsdpDiscovery {
     private const val SEARCH_ROUNDS = 3
     private const val SEARCH_INTERVAL_MS = 400L
     private const val DESCRIPTION_TIMEOUT_MS = 3000
+    private const val MAX_DESCRIPTION_BYTES = 512 * 1024
     private const val NOT_RENDERER_TTL_MS = 5 * 60_000L
     private const val UDP_BUFFER_SIZE = 8192
 
@@ -71,6 +74,8 @@ object SsdpDiscovery {
 
         fun offer(location: String, senderIp: String?) {
             if (!location.startsWith("http", ignoreCase = true) || !seenLocations.add(location)) return
+            // Lo anuncia cualquiera de la red: solo se pide a equipos de la casa
+            if (senderIp != null && !isLocal(location)) return
             launch {
                 val device = describe(location, senderIp) ?: return@launch
                 if (found.putIfAbsent(device.id, device) == null) onUpdate(sorted(found.values))
@@ -202,6 +207,21 @@ object SsdpDiscovery {
         Regex("^$name\\s*:\\s*(.*?)\\s*$", setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE))
             .find(message)?.groupValues?.get(1)?.takeIf { it.isNotEmpty() }
 
+    private fun isLocal(location: String): Boolean =
+        runCatching { URL(location).host }.getOrNull()?.let(CastV2Protocol::isLocalCastHost) == true
+
+    /** Una descripción pesa pocos KB: con tope, para que un equipo de la red no llene la memoria. */
+    internal fun readDescription(input: InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) return out.toString("UTF-8")
+            out.write(buffer, 0, read)
+            if (out.size() > MAX_DESCRIPTION_BYTES) throw IOException("descripción demasiado grande")
+        }
+    }
+
     /** Baja y lee la descripción; null si no es un renderer o no contestó. */
     fun describe(location: String, senderIp: String?): DiscoveredDevice? {
         val negativeUntil = notRenderers[location]
@@ -220,7 +240,7 @@ object SsdpDiscovery {
             try {
                 if (connection.responseCode != 200) return null
                 server = connection.getHeaderField("Server").orEmpty()
-                connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                connection.inputStream.use(::readDescription)
             } finally {
                 connection.disconnect()
             }

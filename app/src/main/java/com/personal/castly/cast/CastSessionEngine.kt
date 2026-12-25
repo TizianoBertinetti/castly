@@ -279,6 +279,7 @@ internal class CastSessionEngine(
 
     fun startCast(device: DiscoveredDevice, video: VideoUrl, choice: StreamChoice? = null) {
         synchronized(stateLock) {
+            if (currentDevice != null) saveProgress()
             clearPreviousCastLocked()
             castJob?.cancel()
             val gen = generation.incrementAndGet()
@@ -301,6 +302,7 @@ internal class CastSessionEngine(
         openMirror: suspend (onSystemStop: () -> Unit) -> ScreenMirrorHub
     ) {
         val gen = synchronized(stateLock) {
+            if (currentDevice != null) saveProgress()
             clearPreviousCastLocked()
             castJob?.cancel()
             val g = generation.incrementAndGet()
