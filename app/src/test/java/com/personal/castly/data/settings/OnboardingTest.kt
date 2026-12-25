@@ -1,6 +1,5 @@
 package com.personal.castly.data.settings
 
-import com.personal.castly.core.update.MemoryContext
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
