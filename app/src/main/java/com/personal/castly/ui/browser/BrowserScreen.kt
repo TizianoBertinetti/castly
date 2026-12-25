@@ -811,7 +811,6 @@ fun BrowserScreen(
         DetectedVideosSheet(
             videos = detectedVideos,
             selectedUrl = detectedVideo?.url,
-            isCasting = castSession.isCasting,
             onSelectAndAct = { picked ->
                 viewModel.selectDetectedVideo(picked.url)
                 showDetectedVideosSheet = false

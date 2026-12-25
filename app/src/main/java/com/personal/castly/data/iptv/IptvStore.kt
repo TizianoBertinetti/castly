@@ -23,7 +23,9 @@ data class IptvPlaylist(
     val name: String,
     val sourceUrl: String?,
     val updatedAtMs: Long,
-    val channels: List<IptvChannel>
+    val channels: List<IptvChannel>,
+    /** De dónde se bajó de verdad, tras las redirecciones: los canales con ruta relativa salen de acá. */
+    val baseUrl: String? = null
 )
 
 /** Almacenamiento atómico en disco de listas IPTV (`.m3u`) y canales favoritos. */
@@ -173,7 +175,8 @@ object IptvStore {
                 name = safeName,
                 sourceUrl = cleanUrl ?: existing?.sourceUrl,
                 updatedAtMs = now,
-                channels = parsed.channels
+                channels = parsed.channels,
+                baseUrl = baseUrl?.takeIf { it != cleanUrl && M3uPlaylist.isPublicHttpUrl(it) }
             )
             val newLists = if (existing != null) {
                 current.map { if (it.id == id) updatedList else it }
@@ -289,7 +292,13 @@ object IptvStore {
         ensureLoadedSync()
         // Cada importación queda primera: al revés conservan el orden
         return lists.asReversed().count { saved ->
-            val known = _playlists.value.any { if (saved.sourceUrl != null) it.sourceUrl == saved.sourceUrl else it.name == saved.name }
+            val known = if (saved.sourceUrl != null) {
+                _playlists.value.any { it.sourceUrl == saved.sourceUrl }
+            } else {
+                // Dos listas distintas pueden llamarse igual ("playlist.m3u")
+                val urls = (M3uPlaylist.parse(saved.text) as? M3uPlaylist.ParseResult.Success)?.channels?.map { it.url }
+                _playlists.value.any { it.name == saved.name && it.channels.map { c -> c.url } == urls }
+            }
             !known && importFromText(saved.name, saved.text, saved.sourceUrl) is ImportResult.Success
         }
     }
@@ -371,12 +380,13 @@ object IptvStore {
             val name = fields[1].ifBlank { "Lista IPTV" }
             val sourceUrl = fields[2].ifBlank { null }?.takeIf { M3uPlaylist.isPublicHttpUrl(it) }
             val updatedAt = fields[3].toLongOrNull() ?: 0L
+            val baseUrl = fields.getOrNull(4)?.takeIf { M3uPlaylist.isPublicHttpUrl(it) }
             val m3uFile = File(dir, "$id.m3u")
             val rawM3u = runCatching { m3uFile.takeIf { it.isFile }?.readText().orEmpty() }.getOrDefault("")
-            val channels = (M3uPlaylist.parse(rawM3u, baseUrl = sourceUrl) as? M3uPlaylist.ParseResult.Success)
+            val channels = (M3uPlaylist.parse(rawM3u, baseUrl = baseUrl ?: sourceUrl) as? M3uPlaylist.ParseResult.Success)
                 ?.channels
                 .orEmpty()
-            IptvPlaylist(id = id, name = name, sourceUrl = sourceUrl, updatedAtMs = updatedAt, channels = channels)
+            IptvPlaylist(id = id, name = name, sourceUrl = sourceUrl, updatedAtMs = updatedAt, channels = channels, baseUrl = baseUrl)
         }.take(MAX_PLAYLISTS)
     }
 
@@ -396,7 +406,8 @@ object IptvStore {
             p.id,
             p.name,
             p.sourceUrl.orEmpty(),
-            p.updatedAtMs.toString()
+            p.updatedAtMs.toString(),
+            p.baseUrl.orEmpty()
         ).joinToString("\t") { HistoryTsv.escape(it) }
     }
 

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cast
@@ -100,14 +99,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 @Composable
 fun InlineVideoPreview(
     video: VideoUrl,
-    isCasting: Boolean,
     onSendToTv: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (video.type == StreamType.WEBSOCKET) {
         WebSocketPreviewPlaceholder(
-            isCasting = isCasting,
             onSendToTv = onSendToTv,
             onClose = onClose,
             modifier = modifier
@@ -443,12 +440,12 @@ fun InlineVideoPreview(
                     modifier = Modifier.weight(1.4f)
                 ) {
                     Icon(
-                        imageVector = if (isCasting) Icons.AutoMirrored.Filled.PlaylistAdd else Icons.Filled.Cast,
+                        imageVector = Icons.Filled.Cast,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isCasting) "A la cola" else "Enviar al TV")
+                    Text("Enviar al TV")
                 }
             }
         }
@@ -457,7 +454,6 @@ fun InlineVideoPreview(
 
 @Composable
 private fun WebSocketPreviewPlaceholder(
-    isCasting: Boolean,
     onSendToTv: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -534,12 +530,12 @@ private fun WebSocketPreviewPlaceholder(
                 }
                 Button(onClick = onSendToTv, modifier = Modifier.weight(1.4f)) {
                     Icon(
-                        imageVector = if (isCasting) Icons.AutoMirrored.Filled.PlaylistAdd else Icons.Filled.Cast,
+                        imageVector = Icons.Filled.Cast,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isCasting) "A la cola" else "Enviar al TV")
+                    Text("Enviar al TV")
                 }
             }
         }

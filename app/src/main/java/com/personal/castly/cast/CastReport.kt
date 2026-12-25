@@ -60,7 +60,7 @@ class CastReport(
     private fun phoneDrops(since: Long = 0) =
         stats.connections.filter { it.atMs >= since && it.end?.startsWith(MediaStreamServer.PHONE_NETWORK_DROP) == true }
 
-    private val phoneDroppedTheStream: Boolean get() = phoneDrops(streamStartedAtMs).isNotEmpty()
+    private val phoneDroppedTheStream: Boolean get() = stats.lastPhoneDropAtMs.let { it >= 0 && it >= streamStartedAtMs }
 
     /** El stream actual terminó porque la página dejó de entregar el video: para el TV es un fin normal. */
     private val pageEndedTheStream: Boolean get() = stats.sourceEnded.let { it != null && it.first >= streamStartedAtMs }

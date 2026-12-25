@@ -84,7 +84,11 @@ fun SubtitleSearchDialog(videoTitle: String, onPicked: (uri: String, label: Stri
                 action()
             } catch (e: OpenSubtitles.QuotaException) {
                 problem = e.message
-                if (e.canSignIn) signingIn = true
+                if (e.canSignIn) {
+                    // Una sesión vencida tampoco deja usar las descargas sin cuenta
+                    if (!signingIn) AppSettings.setSubtitleAccountToken(null)
+                    signingIn = true
+                }
             } catch (e: IOException) {
                 problem = e.message?.takeIf { "OpenSubtitles" in it || "Demasiados" in it || "contraseña" in it || "subtítulo" in it }
                     ?: "No se pudo conectar con OpenSubtitles. Fijate que haya internet."

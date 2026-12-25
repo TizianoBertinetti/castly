@@ -129,14 +129,16 @@ class ByteQueueStream(
             if (bytes.isEmpty()) return
             val chunk = if (!aligned) {
                 alignBuf.write(bytes)
-                var acc = alignBuf.toByteArray()
-                if (acc.size > TS_PACKET * 8) {
-                    val tail = acc.copyOfRange(acc.size - TS_PACKET * 2, acc.size)
-                    alignBuf.reset()
-                    alignBuf.write(tail)
-                    acc = tail
+                val acc = alignBuf.toByteArray()
+                val hit = alignToTs(acc)
+                if (hit == null) {
+                    // Recién después de buscar en todo: el primer mensaje puede ser largo y traer el comienzo
+                    if (acc.size > TS_PACKET * 8) {
+                        alignBuf.reset()
+                        alignBuf.write(acc, acc.size - TS_PACKET * 2, TS_PACKET * 2)
+                    }
+                    return
                 }
-                val hit = alignToTs(acc) ?: return
                 aligned = true
                 alignBuf.reset()
                 val alignedLen = (hit.size / TS_PACKET) * TS_PACKET

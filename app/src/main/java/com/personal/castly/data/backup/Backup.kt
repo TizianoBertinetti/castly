@@ -16,6 +16,9 @@ import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+/** Lo que tiene de malo el archivo elegido, dicho para la persona. Los demás errores son del sistema. */
+class BackupException(message: String) : IOException(message)
+
 /**
  * El contenido de una copia de seguridad: un ZIP con archivos de texto, los mismos que usa la app.
  * No lleva sesiones, cookies ni la credencial de OpenSubtitles.
@@ -70,15 +73,15 @@ internal data class BackupContent(
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         if (entry.isDirectory) continue
-                        if (++count > MAX_ENTRIES || !isKnown(entry.name)) throw IOException(NOT_A_BACKUP)
+                        if (++count > MAX_ENTRIES || !isKnown(entry.name)) throw BackupException(NOT_A_BACKUP)
                         files[entry.name] = readBounded(zip)
                     }
                 }
             } catch (_: ZipException) {
-                throw IOException(NOT_A_BACKUP)
+                throw BackupException(NOT_A_BACKUP)
             }
-            val version = files[MARK]?.trim()?.toIntOrNull() ?: throw IOException(NOT_A_BACKUP)
-            if (version > VERSION) throw IOException("Esa copia es de una versión más nueva de Castly. Actualizá la app y probá de nuevo.")
+            val version = files[MARK]?.trim()?.toIntOrNull() ?: throw BackupException(NOT_A_BACKUP)
+            if (version > VERSION) throw BackupException("Esa copia es de una versión más nueva de Castly. Actualizá la app y probá de nuevo.")
             return BackupContent(
                 sites = rows(files[SITES]).mapNotNull { f ->
                     val url = f.getOrNull(1)?.takeIf(::isWeb) ?: return@mapNotNull null
@@ -102,7 +105,7 @@ internal data class BackupContent(
             while (true) {
                 val read = input.read(buffer)
                 if (read < 0) return out.toString(Charsets.UTF_8.name())
-                if (out.size() + read > MAX_ENTRY_BYTES) throw IOException(NOT_A_BACKUP)
+                if (out.size() + read > MAX_ENTRY_BYTES) throw BackupException(NOT_A_BACKUP)
                 out.write(buffer, 0, read)
             }
         }

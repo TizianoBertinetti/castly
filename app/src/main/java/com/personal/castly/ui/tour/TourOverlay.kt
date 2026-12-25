@@ -142,8 +142,16 @@ fun TourOverlay(tour: TourState, atHome: Boolean) {
         }
     }
 
-    // En el navegador hay que poder usar la página: ahí se señala sin tapar ni frenar los toques
-    val blocks = step == TourStep.WIFI || step == TourStep.SEARCH || (step == TourStep.SOURCES && atHome)
+    val density = LocalDensity.current
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    var size by remember { mutableStateOf(Size.Zero) }
+    val margin = with(density) { 6.dp.toPx() }
+    val hole = target?.let { tour.targets[it] }?.translate(-origin.x, -origin.y)?.inflate(margin)
+        // Los controles de ancho completo no dejan que el borde se salga de la pantalla
+        ?.intersect(Rect(Offset.Zero, size).deflate(margin / 2))
+    // En el navegador hay que poder usar la página: ahí se señala sin tapar ni frenar los toques.
+    // Con el buscador fuera de la vista tampoco: hay que poder bajar o subir hasta encontrarlo
+    val blocks = step == TourStep.WIFI || (step == TourStep.SEARCH && hole != null) || (step == TourStep.SOURCES && atHome)
     val dim by animateFloatAsState(
         when {
             step == TourStep.PLAY -> 0f
@@ -153,13 +161,6 @@ fun TourOverlay(tour: TourState, atHome: Boolean) {
         label = "tourDim"
     )
 
-    val density = LocalDensity.current
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    var size by remember { mutableStateOf(Size.Zero) }
-    val margin = with(density) { 6.dp.toPx() }
-    val hole = target?.let { tour.targets[it] }?.translate(-origin.x, -origin.y)?.inflate(margin)
-        // Los controles de ancho completo no dejan que el borde se salga de la pantalla
-        ?.intersect(Rect(Offset.Zero, size).deflate(margin / 2))
     // Mientras busca el video, la tarjeta va sobre la barra de dirección: arriba suele estar el reproductor
     val floor = if (step == TourStep.PLAY) tour.targets[TourTarget.HOME_BUTTON]?.let { it.top - origin.y } else null
     val ring = MaterialTheme.colorScheme.primary

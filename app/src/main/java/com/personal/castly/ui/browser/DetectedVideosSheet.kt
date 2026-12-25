@@ -79,19 +79,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.personal.castly.core.stream.InlinePlaylists
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.sniffer.StreamType
 import com.personal.castly.core.sniffer.VideoUrl
+import com.personal.castly.core.stream.InlinePlaylists
 import com.personal.castly.core.stream.VideoThumbnailFetcher
 import com.personal.castly.core.stream.formatPreviewDuration
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
+import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URI
 
 /**
  * Hoja modal que muestra todos los videos capturados en la pestaña activa con miniaturas 16:9,
@@ -102,10 +102,9 @@ import java.net.URI
 fun DetectedVideosSheet(
     videos: List<VideoUrl>,
     selectedUrl: String?,
-    isCasting: Boolean,
     onSelectAndAct: (VideoUrl) -> Unit,
     onDismiss: () -> Unit,
-    onAddToQueue: ((VideoUrl) -> Unit)? = null,
+    onAddToQueue: (VideoUrl) -> Unit,
     onOpenExternal: ((VideoUrl) -> Unit)? = null,
     onCopyUrl: ((VideoUrl) -> Unit)? = null,
     onProbeVideo: (suspend (VideoUrl) -> String)? = null,
@@ -213,7 +212,6 @@ fun DetectedVideosSheet(
                         index = index,
                         isSelected = isSelected,
                         isPreviewing = isPreviewing,
-                        isCasting = isCasting,
                         inQueue = inQueue,
                         isProbing = isProbing,
                         probeSummary = probeSummary,
@@ -224,7 +222,7 @@ fun DetectedVideosSheet(
                             if (isPreviewing) previewingUrl = null
                             onSelectAndAct(video)
                         },
-                        onAddToQueue = onAddToQueue?.let { cb -> { cb(video) } },
+                        onAddToQueue = { onAddToQueue(video) },
                         onProbe = if (onProbeVideo != null) {
                             {
                                 if (video.url !in probingUrls) {
@@ -238,8 +236,9 @@ fun DetectedVideosSheet(
                                 }
                             }
                         } else null,
-                        onOpenExternal = onOpenExternal?.let { cb -> { cb(video) } },
-                        onCopyUrl = onCopyUrl?.let { cb -> { cb(video) } },
+                        // Un playlist armado en memoria tiene una dirección que solo entiende Castly
+                        onOpenExternal = onOpenExternal?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
+                        onCopyUrl = onCopyUrl?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
                         onRemove = onRemoveVideo?.let { cb ->
                             {
                                 if (isPreviewing) previewingUrl = null
@@ -259,13 +258,12 @@ private fun DetectedVideoCard(
     index: Int,
     isSelected: Boolean,
     isPreviewing: Boolean,
-    isCasting: Boolean,
     inQueue: Boolean,
     isProbing: Boolean,
     probeSummary: String?,
     onTogglePreview: () -> Unit,
     onSelectAndAct: () -> Unit,
-    onAddToQueue: (() -> Unit)?,
+    onAddToQueue: () -> Unit,
     onProbe: (() -> Unit)?,
     onOpenExternal: (() -> Unit)?,
     onCopyUrl: (() -> Unit)?,
@@ -427,7 +425,6 @@ private fun DetectedVideoCard(
             ) {
                 InlineVideoPreview(
                     video = video,
-                    isCasting = isCasting && onAddToQueue == null,
                     onSendToTv = onSelectAndAct,
                     onClose = onTogglePreview,
                     modifier = Modifier.padding(top = 10.dp)
@@ -467,19 +464,18 @@ private fun DetectedVideoCard(
                     )
                 )
 
-                val legacyQueueMode = isCasting && onAddToQueue == null
                 FilterChip(
                     selected = true,
                     onClick = onSelectAndAct,
                     label = {
                         Text(
-                            text = if (legacyQueueMode) "A la cola" else "Enviar",
+                            text = "Enviar",
                             style = MaterialTheme.typography.labelLarge
                         )
                     },
                     leadingIcon = {
                         Icon(
-                            imageVector = if (legacyQueueMode) Icons.AutoMirrored.Filled.PlaylistAdd else Icons.Filled.Cast,
+                            imageVector = Icons.Filled.Cast,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
@@ -492,31 +488,29 @@ private fun DetectedVideoCard(
                     )
                 )
 
-                if (onAddToQueue != null) {
-                    FilterChip(
-                        selected = inQueue,
-                        onClick = onAddToQueue,
-                        label = {
-                            Text(
-                                text = if (inQueue) "En cola" else "A la cola",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (inQueue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                FilterChip(
+                    selected = inQueue,
+                    onClick = onAddToQueue,
+                    label = {
+                        Text(
+                            text = if (inQueue) "En cola" else "A la cola",
+                            style = MaterialTheme.typography.labelLarge
                         )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (inQueue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    shape = CircleShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
-                }
+                )
 
                 if (onProbe != null) {
                     AssistChip(

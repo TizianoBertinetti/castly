@@ -109,7 +109,7 @@ object VideoThumbnailFetcher {
                                 video.url.substringBefore('?').endsWith(".m3u8", ignoreCase = true) ->
                                 extractHls(appCtx, video, headers)
                             else -> extractRemoteMedia(video, headers)
-                        }
+                        }.also { putCached(video.url, it) } // acá: si tardó de más, sirve para la próxima
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -117,12 +117,7 @@ object VideoThumbnailFetcher {
                     }
                 }
             }
-            if (loaded != null) {
-                putCached(video.url, loaded)
-                loaded
-            } else {
-                VideoPreviewMeta()
-            }
+            loaded ?: VideoPreviewMeta()
         }
     }
 

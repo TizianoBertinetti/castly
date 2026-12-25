@@ -556,7 +556,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 internal const val UNSUPPORTED_PLAYER_MESSAGE =
     "Esta página entrega el video en un formato que todavía no se puede enviar al TV. Probá con otra fuente o página."
 private const val MAX_PAGE_SUBTITLES = 12
-private val SEGMENT_EXTENSIONS = listOf(".ts", ".m4s", ".m4a", ".m4v", ".aac", ".key", ".vtt", ".webvtt", ".srt")
+private val SEGMENT_EXTENSIONS = listOf(".ts", ".m4s", ".m4a", ".aac", ".key", ".vtt", ".webvtt", ".srt")
 
 data class BrowserUiState(
     val currentUrl: String = "",

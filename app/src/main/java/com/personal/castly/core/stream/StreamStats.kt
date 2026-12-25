@@ -65,11 +65,16 @@ class StreamStats(private val clock: () -> Long = System::currentTimeMillis) {
             if (end != null) return
             durationMs = stats.clock() - openedAt
             end = how
+            if (how.startsWith(MediaStreamServer.PHONE_NETWORK_DROP)) stats.lastPhoneDropAtMs = maxOf(stats.lastPhoneDropAtMs, atMs)
         }
     }
 
     val connections: MutableList<Connection> = CopyOnWriteArrayList()
     private val connectionCount = AtomicInteger()
+
+    /** Cuándo empezó la última conexión que cortó el celular: [connections] guarda solo las primeras. */
+    @Volatile var lastPhoneDropAtMs = -1L
+        private set
 
     /** Problemas al bajar el video de la página, con el ms (desde [startedAt]) en que pasaron. */
     val sourceErrors: MutableList<Pair<Long, String>> = CopyOnWriteArrayList()

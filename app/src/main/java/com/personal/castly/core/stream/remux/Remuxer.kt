@@ -121,7 +121,11 @@ internal class Remuxer(
         }
         val demuxed = demuxVideo(segment, data)
         // Con audio aparte, el que viniera adentro del video (raro) se ignora
-        val video = if (audio != null) demuxed.of(EsKind.VIDEO) else demuxed
+        val video = when {
+            audio != null -> demuxed.of(EsKind.VIDEO)
+            converter != null -> demuxed.withOneAudio()
+            else -> demuxed
+        }
         if (video.samples.isEmpty()) return null
         val start = video.samples.minOf { it.dts }
         val end = start + (segment.durationSec * 90_000).toLong()
@@ -134,6 +138,13 @@ internal class Remuxer(
         return (video.samples + audioSamples)
             .mapNotNull { s -> mapping[s.track]?.let { if (it === s.track) s else EsSample(it, s.pts, s.dts, s.keyframe, s.data) } }
             .sortedWith(compareBy<EsSample> { it.dts }.thenBy { if (it.track.kind == EsKind.VIDEO) 0 else 1 })
+    }
+
+    /** Hay un solo conversor de sonido: con dos idiomas juntos los mezclaría. */
+    private fun Demuxed.withOneAudio(): Demuxed {
+        val first = tracks.firstOrNull { it.kind == EsKind.AUDIO }
+        val extra = tracks.filterTo(HashSet()) { it.kind == EsKind.AUDIO && it !== first }
+        return if (extra.isEmpty()) this else Demuxed(tracks - extra, samples.filter { it.track !in extra })
     }
 
     private fun demuxVideo(segment: HlsSegment, data: ByteArray): Demuxed {

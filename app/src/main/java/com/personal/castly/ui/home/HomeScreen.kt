@@ -27,14 +27,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,15 +87,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -120,11 +121,13 @@ import com.personal.castly.ui.cast.CastDeviceSheet
 import com.personal.castly.ui.cast.CastQueueSheet
 import com.personal.castly.ui.cast.ScreenMirrorSheet
 import com.personal.castly.ui.cast.WebReceiverSheet
-import com.personal.castly.ui.iptv.IptvSheet
 import com.personal.castly.ui.components.MAX_CONTENT_WIDTH
 import com.personal.castly.ui.components.usesSideNavigation
+import com.personal.castly.ui.iptv.IptvSheet
 import com.personal.castly.ui.theme.Castly
 import com.personal.castly.ui.theme.tabular
+import com.personal.castly.ui.tour.LocalTour
+import com.personal.castly.ui.tour.TourStep
 import com.personal.castly.ui.tour.TourTarget
 import com.personal.castly.ui.tour.tourTarget
 import kotlin.math.abs
@@ -354,7 +357,11 @@ fun HomeScreen(
                 }
             }
             true -> {
+                val grid = rememberLazyGridState()
+                val tourStep = LocalTour.current.step
+                LaunchedEffect(tourStep) { if (tourStep == TourStep.SEARCH) grid.scrollToItem(0) }
                 LazyVerticalGrid(
+                    state = grid,
                     columns = GridCells.Adaptive(minSize = if (wide) 200.dp else 152.dp),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

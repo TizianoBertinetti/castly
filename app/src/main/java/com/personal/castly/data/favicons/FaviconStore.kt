@@ -14,6 +14,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -178,6 +179,8 @@ object FaviconStore {
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e // se fue de la pantalla: no es que el sitio no tenga ícono
         } catch (_: Exception) {
             failedHosts += key
             null

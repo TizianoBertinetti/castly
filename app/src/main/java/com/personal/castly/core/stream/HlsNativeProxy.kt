@@ -31,6 +31,10 @@ object HlsNativeProxy {
         val keyCache = ConcurrentHashMap<String, ByteArray>()
         private val initIds = ConcurrentHashMap<InitKey, String>()
         private val nextInitId = AtomicInteger()
+        private val video = Numbering()
+        private val audio = Numbering()
+
+        internal fun numbering(isAudio: Boolean) = if (isAudio) audio else video
 
         fun registerInit(map: HlsInitMap): String {
             val key = InitKey(map.url, map.byteRange?.first, map.byteRange?.last)
@@ -39,6 +43,22 @@ object HlsNativeProxy {
                 initMaps[id] = map
                 id
             }
+        }
+    }
+
+    /**
+     * Un DASH en vivo identifica los segmentos por su hora, no por un contador. En HLS el número tiene
+     * que subir de a uno: con saltos de miles, el reproductor cree que se quedó atrás.
+     */
+    internal class Numbering {
+        private val numbers = HashMap<Long, Long>()
+        private var next = 0L
+
+        @Synchronized
+        fun of(segments: List<HlsSegment>): List<Long> {
+            val counted = segments.zipWithNext().all { (a, b) -> b.sequence - a.sequence == 1L }
+            if (counted && numbers.isEmpty()) return segments.map { it.sequence }
+            return segments.map { seg -> numbers.getOrPut(seg.sequence) { next++ } }
         }
     }
 
@@ -95,17 +115,19 @@ object HlsNativeProxy {
             visible.maxOfOrNull { ceil(it.durationSec) } ?: 1.0
         ).toInt().coerceAtLeast(1)
 
+        val numbers = if (playlist.isLive) state.numbering(isAudio).of(visible) else visible.map { it.sequence }
+
         return buildString {
             append("#EXTM3U\n")
             append("#EXT-X-VERSION:").append(if (hasFmp4) 7 else 3).append('\n')
             append("#EXT-X-TARGETDURATION:").append(maxDuration).append('\n')
             if (!playlist.isLive) append("#EXT-X-PLAYLIST-TYPE:VOD\n")
-            append("#EXT-X-MEDIA-SEQUENCE:").append(visible.firstOrNull()?.sequence ?: playlist.mediaSequence).append('\n')
+            append("#EXT-X-MEDIA-SEQUENCE:").append(numbers.firstOrNull() ?: playlist.mediaSequence).append('\n')
 
             var currentInit: InitKey? = null
             val defaultMap = playlist.initSegmentUrl?.let { HlsInitMap(it, playlist.initByteRange) }
-            for (seg in visible) {
-                segMap[seg.sequence] = seg
+            for ((i, seg) in visible.withIndex()) {
+                segMap[numbers[i]] = seg
                 if (seg.discontinuity) append("#EXT-X-DISCONTINUITY\n")
                 val effectiveMap = seg.initMap ?: defaultMap
                 if (effectiveMap != null) {
@@ -118,7 +140,7 @@ object HlsNativeProxy {
                 }
                 val ext = segmentExtension(seg, effectiveMap != null || playlist.isFragmentedMp4, isAudio)
                 append("#EXTINF:").append(String.format(Locale.ROOT, "%.3f", seg.durationSec.coerceAtLeast(0.001))).append(",\n")
-                append(prefix).append(seg.sequence).append('.').append(ext).append('\n')
+                append(prefix).append(numbers[i]).append('.').append(ext).append('\n')
             }
             if (!playlist.isLive) append("#EXT-X-ENDLIST\n")
         }

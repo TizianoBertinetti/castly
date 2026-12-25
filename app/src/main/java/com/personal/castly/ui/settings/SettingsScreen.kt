@@ -38,10 +38,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,28 +52,30 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveModerator
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VpnLock
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -117,19 +119,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.personal.castly.BuildConfig
 import com.personal.castly.R
-import com.personal.castly.core.stream.LocalMediaReader
-import com.personal.castly.data.backup.Backup
-import com.personal.castly.ui.quick.CastTileService
-import com.personal.castly.ui.quick.CastWidget
 import com.personal.castly.cast.CastManager
 import com.personal.castly.core.adblocker.AdBlockEngine
+import com.personal.castly.core.stream.LocalMediaReader
 import com.personal.castly.core.update.UpdateChecker
+import com.personal.castly.data.backup.Backup
+import com.personal.castly.data.backup.BackupException
 import com.personal.castly.data.history.CastHistory
 import com.personal.castly.data.history.CastQueue
 import com.personal.castly.data.history.SeriesChoices
 import com.personal.castly.data.history.SiteHealth
-import androidx.compose.material.icons.filled.CheckCircleOutline
-import androidx.compose.material.icons.filled.ErrorOutline
 import com.personal.castly.data.settings.AppSettings
 import com.personal.castly.data.settings.AppTheme
 import com.personal.castly.data.settings.SearchEngine
@@ -137,13 +136,15 @@ import com.personal.castly.data.settings.UiScale
 import com.personal.castly.ui.cast.shareReport
 import com.personal.castly.ui.components.BalancedColumns
 import com.personal.castly.ui.components.MAX_CONTENT_WIDTH
+import com.personal.castly.ui.quick.CastTileService
+import com.personal.castly.ui.quick.CastWidget
 import com.personal.castly.ui.theme.Castly
-import com.personal.castly.ui.tour.LocalTour
 import com.personal.castly.ui.theme.ColonBlack
 import com.personal.castly.ui.theme.ColonRed
 import com.personal.castly.ui.theme.DarkPalette
 import com.personal.castly.ui.theme.LightPalette
 import com.personal.castly.ui.theme.SurfaceVariantDark
+import com.personal.castly.ui.tour.LocalTour
 import java.io.IOException
 import java.time.LocalDate
 import java.util.Locale
@@ -200,7 +201,7 @@ fun SettingsScreen(
             val restored = withContext(Dispatchers.IO) {
                 runCatching { context.contentResolver.openInputStream(uri)!!.use { Backup.restore(context, it) } }
             }
-            onShowSnackbar(restored.fold({ "Listo: $it" }, { (it as? IOException)?.message ?: "No se pudo leer la copia" }))
+            onShowSnackbar(restored.fold({ "Listo: $it" }, { (it as? BackupException)?.message ?: "No se pudo leer la copia" }))
         }
     }
 
