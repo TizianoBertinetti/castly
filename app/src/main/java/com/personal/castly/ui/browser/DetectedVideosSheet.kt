@@ -93,6 +93,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private data class DetectedVideoCardState(
+    val video: VideoUrl,
+    val index: Int,
+    val isSelected: Boolean,
+    val isPreviewing: Boolean,
+    val inQueue: Boolean,
+    val isProbing: Boolean,
+    val probeSummary: String?
+)
+
+private data class DetectedVideoCardActions(
+    val onTogglePreview: () -> Unit,
+    val onSelectAndAct: () -> Unit,
+    val onAddToQueue: () -> Unit,
+    val onProbe: (() -> Unit)?,
+    val onOpenExternal: (() -> Unit)?,
+    val onCopyUrl: (() -> Unit)?,
+    val onRemove: (() -> Unit)?
+)
+
 /**
  * Hoja modal que muestra todos los videos capturados en la pestaña activa con miniaturas 16:9,
  * preview inline opcional con Media3 y acciones rápidas visibles.
@@ -137,63 +157,15 @@ fun DetectedVideosSheet(
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Videos detectados",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = "${videos.size}",
-                            style = MaterialTheme.typography.labelLarge.tabular(),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
-                        )
+            DetectedVideosSheetHeader(
+                videoCount = videos.size,
+                onClearAll = onClearAll?.let { cb ->
+                    {
+                        previewingUrl = null
+                        cb()
                     }
                 }
-                if (onClearAll != null) {
-                    TextButton(
-                        onClick = {
-                            previewingUrl = null
-                            onClearAll()
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text("Limpiar")
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Tocá Preview o la miniatura para ver el inicio antes de mandarlo al TV.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 20.dp)
             )
-
-            Spacer(Modifier.height(14.dp))
 
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
@@ -201,85 +173,161 @@ fun DetectedVideosSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 itemsIndexed(videos, key = { _, item -> item.url }) { index, video ->
-                    val isSelected = video.url == selectedUrl
                     val isPreviewing = video.url == previewingUrl
-                    val isProbing = video.url in probingUrls
-                    val probeSummary = probeResults[video.url]
                     val inQueue = remember(video, queue) { CastQueue.contains(video) }
-
-                    DetectedVideoCard(
+                    val cardState = DetectedVideoCardState(
                         video = video,
                         index = index,
-                        isSelected = isSelected,
+                        isSelected = video.url == selectedUrl,
                         isPreviewing = isPreviewing,
                         inQueue = inQueue,
-                        isProbing = isProbing,
-                        probeSummary = probeSummary,
-                        onTogglePreview = {
-                            previewingUrl = if (isPreviewing) null else video.url
-                        },
+                        isProbing = video.url in probingUrls,
+                        probeSummary = probeResults[video.url]
+                    )
+                    val cardActions = buildDetectedVideoCardActions(
+                        video = video,
+                        isPreviewing = isPreviewing,
+                        onTogglePreview = { previewingUrl = if (isPreviewing) null else video.url },
                         onSelectAndAct = {
                             if (isPreviewing) previewingUrl = null
                             onSelectAndAct(video)
                         },
                         onAddToQueue = { onAddToQueue(video) },
-                        onProbe = if (onProbeVideo != null) {
+                        onProbe = onProbeVideo?.let { probe ->
                             {
                                 if (video.url !in probingUrls) {
                                     probingUrls = probingUrls + video.url
                                     scope.launch {
-                                        val summary = runCatching { onProbeVideo(video) }
+                                        val summary = runCatching { probe(video) }
                                             .getOrElse { it.message ?: "No se pudo verificar el stream" }
                                         probeResults = probeResults + (video.url to summary)
                                         probingUrls = probingUrls - video.url
                                     }
                                 }
                             }
-                        } else null,
-                        // Un playlist armado en memoria tiene una dirección que solo entiende Castly
-                        onOpenExternal = onOpenExternal?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
-                        onCopyUrl = onCopyUrl?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
-                        onRemove = onRemoveVideo?.let { cb ->
-                            {
-                                if (isPreviewing) previewingUrl = null
-                                cb(video)
-                            }
-                        }
+                        },
+                        externalCallbacks = DetectedVideoExternalCallbacks(
+                            onOpenExternal = onOpenExternal,
+                            onCopyUrl = onCopyUrl,
+                            onRemoveVideo = onRemoveVideo,
+                            onClearPreview = { if (isPreviewing) previewingUrl = null }
+                        )
                     )
+                    DetectedVideoCard(state = cardState, actions = cardActions)
                 }
             }
         }
     }
 }
 
-@Composable
-private fun DetectedVideoCard(
+private data class DetectedVideoExternalCallbacks(
+    val onOpenExternal: ((VideoUrl) -> Unit)?,
+    val onCopyUrl: ((VideoUrl) -> Unit)?,
+    val onRemoveVideo: ((VideoUrl) -> Unit)?,
+    val onClearPreview: () -> Unit
+)
+
+private fun buildDetectedVideoCardActions(
     video: VideoUrl,
-    index: Int,
-    isSelected: Boolean,
     isPreviewing: Boolean,
-    inQueue: Boolean,
-    isProbing: Boolean,
-    probeSummary: String?,
     onTogglePreview: () -> Unit,
     onSelectAndAct: () -> Unit,
     onAddToQueue: () -> Unit,
     onProbe: (() -> Unit)?,
-    onOpenExternal: (() -> Unit)?,
-    onCopyUrl: (() -> Unit)?,
-    onRemove: (() -> Unit)?
-) {
-    val context = LocalContext.current
-    var previewMeta by remember(video.url) { mutableStateOf(VideoThumbnailFetcher.peek(video.url)) }
+    externalCallbacks: DetectedVideoExternalCallbacks
+): DetectedVideoCardActions = DetectedVideoCardActions(
+    onTogglePreview = onTogglePreview,
+    onSelectAndAct = onSelectAndAct,
+    onAddToQueue = onAddToQueue,
+    onProbe = onProbe,
+    // Un playlist armado en memoria tiene una dirección que solo entiende Castly
+    onOpenExternal = externalCallbacks.onOpenExternal?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
+    onCopyUrl = externalCallbacks.onCopyUrl?.takeUnless { InlinePlaylists.isInline(video.url) }?.let { cb -> { cb(video) } },
+    onRemove = externalCallbacks.onRemoveVideo?.let { cb ->
+        {
+            if (isPreviewing) externalCallbacks.onClearPreview()
+            cb(video)
+        }
+    }
+)
 
-    LaunchedEffect(video.url) {
-        if (previewMeta == null) {
-            val headers = withContext(Dispatchers.IO) { CastManager.upstreamHeadersForPreview(video) }
-            previewMeta = VideoThumbnailFetcher.load(context, video, headers)
+@Composable
+private fun DetectedVideosSheetHeader(
+    videoCount: Int,
+    onClearAll: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Videos detectados",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "$videoCount",
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                )
+            }
+        }
+        if (onClearAll != null) {
+            TextButton(
+                onClick = onClearAll,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Limpiar")
+            }
         }
     }
 
-    val border = if (isSelected || isPreviewing) {
+    Spacer(Modifier.height(4.dp))
+    Text(
+        text = "Tocá Preview o la miniatura para ver el inicio antes de mandarlo al TV.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 20.dp)
+    )
+
+    Spacer(Modifier.height(14.dp))
+}
+
+@Composable
+private fun DetectedVideoCard(
+    state: DetectedVideoCardState,
+    actions: DetectedVideoCardActions
+) {
+    val context = LocalContext.current
+    var previewMeta by remember(state.video.url) { mutableStateOf(VideoThumbnailFetcher.peek(state.video.url)) }
+
+    LaunchedEffect(state.video.url) {
+        if (previewMeta == null) {
+            val headers = withContext(Dispatchers.IO) { CastManager.upstreamHeadersForPreview(state.video) }
+            previewMeta = VideoThumbnailFetcher.load(context, state.video, headers)
+        }
+    }
+
+    val border = if (state.isSelected || state.isPreviewing) {
         BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
     } else {
         BorderStroke(1.dp, Castly.colors.divider)
@@ -300,109 +348,19 @@ private fun DetectedVideoCard(
                 VideoThumbBox(
                     bitmap = previewMeta?.thumbnail,
                     durationMs = previewMeta?.durationMs,
-                    isLive = previewMeta?.isLive == true || video.type == StreamType.WEBSOCKET,
-                    isPlayingPreview = isPreviewing,
-                    onClick = onTogglePreview,
+                    isLive = previewMeta?.isLive == true || state.video.type == StreamType.WEBSOCKET,
+                    isPlayingPreview = state.isPreviewing,
+                    onClick = actions.onTogglePreview,
                     modifier = Modifier.size(width = 96.dp, height = 54.dp)
                 )
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest
-                        ) {
-                            Text(
-                                text = streamBadgeLabel(video),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                        Text(
-                            text = "#${index + 1}",
-                            style = MaterialTheme.typography.labelSmall.tabular(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (isSelected) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        text = "Activo",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-                        if (video.subtitles.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    text = "${video.subtitles.size} sub",
-                                    style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        if (onRemove != null) {
-                            Spacer(Modifier.weight(1f))
-                            IconButton(
-                                onClick = onRemove,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Quitar de la lista",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = readableStreamTitle(video),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Text(
-                        text = readableStreamOrigin(video),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                DetectedVideoMetadata(
+                    state = state,
+                    onRemove = actions.onRemove,
+                    modifier = Modifier.weight(1f)
+                )
             }
 
-            if (probeSummary != null) {
+            if (state.probeSummary != null) {
                 Spacer(Modifier.height(8.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -410,7 +368,7 @@ private fun DetectedVideoCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = probeSummary,
+                        text = state.probeSummary,
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -419,167 +377,320 @@ private fun DetectedVideoCard(
             }
 
             AnimatedVisibility(
-                visible = isPreviewing,
+                visible = state.isPreviewing,
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
                 InlineVideoPreview(
-                    video = video,
-                    onSendToTv = onSelectAndAct,
-                    onClose = onTogglePreview,
+                    video = state.video,
+                    onSendToTv = actions.onSelectAndAct,
+                    onClose = actions.onTogglePreview,
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
 
             Spacer(Modifier.height(10.dp))
+            DetectedVideoActionChips(state = state, actions = actions)
+        }
+    }
+}
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+@Composable
+private fun DetectedVideoMetadata(
+    state: DetectedVideoCardState,
+    onRemove: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        DetectedVideoBadgesRow(
+            video = state.video,
+            index = state.index,
+            isSelected = state.isSelected,
+            onRemove = onRemove
+        )
+        Text(
+            text = readableStreamTitle(state.video),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = readableStreamOrigin(state.video),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DetectedVideoBadgesRow(
+    video: VideoUrl,
+    index: Int,
+    isSelected: Boolean,
+    onRemove: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest
+        ) {
+            Text(
+                text = streamBadgeLabel(video),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Text(
+            text = "#${index + 1}",
+            style = MaterialTheme.typography.labelSmall.tabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (isSelected) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer
             ) {
-                FilterChip(
-                    selected = isPreviewing,
-                    onClick = onTogglePreview,
-                    label = {
-                        Text(
-                            text = if (isPreviewing) "Ocultar" else "Preview",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (isPreviewing) Icons.Filled.VisibilityOff else Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    shape = CircleShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(12.dp)
                     )
-                )
-
-                FilterChip(
-                    selected = true,
-                    onClick = onSelectAndAct,
-                    label = {
-                        Text(
-                            text = "Enviar",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Cast,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    shape = CircleShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-                    )
-                )
-
-                FilterChip(
-                    selected = inQueue,
-                    onClick = onAddToQueue,
-                    label = {
-                        Text(
-                            text = if (inQueue) "En cola" else "A la cola",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (inQueue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    shape = CircleShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                )
-
-                if (onProbe != null) {
-                    AssistChip(
-                        onClick = onProbe,
-                        enabled = !isProbing,
-                        label = {
-                            Text(
-                                text = if (isProbing) "Verificando…" else "Verificar",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        },
-                        leadingIcon = {
-                            if (isProbing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.NetworkCheck,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        },
-                        shape = CircleShape,
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                    )
-                }
-
-                if (onOpenExternal != null) {
-                    AssistChip(
-                        onClick = onOpenExternal,
-                        label = { Text("Externo", style = MaterialTheme.typography.labelLarge) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                    )
-                }
-
-                if (onCopyUrl != null) {
-                    AssistChip(
-                        onClick = onCopyUrl,
-                        label = { Text("Copiar", style = MaterialTheme.typography.labelLarge) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        shape = CircleShape,
-                        colors = AssistChipDefaults.assistChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
+                    Text(
+                        text = "Activo",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
         }
+        if (video.subtitles.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Text(
+                    text = "${video.subtitles.size} sub",
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        if (onRemove != null) {
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Quitar de la lista",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetectedVideoActionChips(
+    state: DetectedVideoCardState,
+    actions: DetectedVideoCardActions
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        DetectedVideoPrimaryChips(
+            isPreviewing = state.isPreviewing,
+            inQueue = state.inQueue,
+            onTogglePreview = actions.onTogglePreview,
+            onSelectAndAct = actions.onSelectAndAct,
+            onAddToQueue = actions.onAddToQueue
+        )
+        DetectedVideoSecondaryChips(
+            isProbing = state.isProbing,
+            onProbe = actions.onProbe,
+            onOpenExternal = actions.onOpenExternal,
+            onCopyUrl = actions.onCopyUrl
+        )
+    }
+}
+
+@Composable
+private fun DetectedVideoPrimaryChips(
+    isPreviewing: Boolean,
+    inQueue: Boolean,
+    onTogglePreview: () -> Unit,
+    onSelectAndAct: () -> Unit,
+    onAddToQueue: () -> Unit
+) {
+    FilterChip(
+        selected = isPreviewing,
+        onClick = onTogglePreview,
+        label = {
+            Text(
+                text = if (isPreviewing) "Ocultar" else "Preview",
+                style = MaterialTheme.typography.labelLarge
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = if (isPreviewing) Icons.Filled.VisibilityOff else Icons.Filled.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        shape = CircleShape,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    )
+
+    FilterChip(
+        selected = true,
+        onClick = onSelectAndAct,
+        label = {
+            Text(
+                text = "Enviar",
+                style = MaterialTheme.typography.labelLarge
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Filled.Cast,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        shape = CircleShape,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+        )
+    )
+
+    FilterChip(
+        selected = inQueue,
+        onClick = onAddToQueue,
+        label = {
+            Text(
+                text = if (inQueue) "En cola" else "A la cola",
+                style = MaterialTheme.typography.labelLarge
+            )
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = if (inQueue) Icons.AutoMirrored.Filled.PlaylistAddCheck else Icons.AutoMirrored.Filled.PlaylistAdd,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        shape = CircleShape,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+        )
+    )
+}
+
+@Composable
+private fun DetectedVideoSecondaryChips(
+    isProbing: Boolean,
+    onProbe: (() -> Unit)?,
+    onOpenExternal: (() -> Unit)?,
+    onCopyUrl: (() -> Unit)?
+) {
+    if (onProbe != null) {
+        AssistChip(
+            onClick = onProbe,
+            enabled = !isProbing,
+            label = {
+                Text(
+                    text = if (isProbing) "Verificando…" else "Verificar",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            },
+            leadingIcon = {
+                if (isProbing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.NetworkCheck,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            },
+            shape = CircleShape,
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+        )
+    }
+
+    if (onOpenExternal != null) {
+        AssistChip(
+            onClick = onOpenExternal,
+            label = { Text("Externo", style = MaterialTheme.typography.labelLarge) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            shape = CircleShape,
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+        )
+    }
+
+    if (onCopyUrl != null) {
+        AssistChip(
+            onClick = onCopyUrl,
+            label = { Text("Copiar", style = MaterialTheme.typography.labelLarge) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            shape = CircleShape,
+            colors = AssistChipDefaults.assistChipColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+        )
     }
 }
 
@@ -620,48 +731,74 @@ private fun VideoThumbBox(
             )
         }
 
-        Surface(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(28.dp),
-            shape = CircleShape,
-            color = if (isPlayingPreview) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                Color.Black.copy(alpha = 0.62f)
-            }
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = when {
-                        isPlayingPreview -> Icons.Filled.Pause
-                        bitmap == null && isLive -> Icons.Filled.LiveTv
-                        else -> Icons.Filled.PlayArrow
-                    },
-                    contentDescription = if (isPlayingPreview) "Pausar preview" else "Reproducir preview",
-                    tint = if (isPlayingPreview) MaterialTheme.colorScheme.onPrimary else Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
+        VideoThumbPlayOverlay(
+            hasBitmap = bitmap != null,
+            isLive = isLive,
+            isPlayingPreview = isPlayingPreview,
+            modifier = Modifier.align(Alignment.Center)
+        )
 
         val durationLabel = if (isLive) "EN VIVO" else formatPreviewDuration(durationMs ?: 0L)
         if (durationLabel.isNotEmpty()) {
-            Surface(
+            VideoThumbDurationBadge(
+                label = durationLabel,
+                isLive = isLive,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(4.dp),
-                shape = RoundedCornerShape(4.dp),
-                color = if (isLive) MaterialTheme.colorScheme.error else Color.Black.copy(alpha = 0.78f)
-            ) {
-                Text(
-                    text = durationLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular(),
-                    color = if (isLive) MaterialTheme.colorScheme.onError else Color.White,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                )
-            }
+                    .padding(4.dp)
+            )
         }
+    }
+}
+
+@Composable
+private fun VideoThumbPlayOverlay(
+    hasBitmap: Boolean,
+    isLive: Boolean,
+    isPlayingPreview: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.size(28.dp),
+        shape = CircleShape,
+        color = if (isPlayingPreview) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            Color.Black.copy(alpha = 0.62f)
+        }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = when {
+                    isPlayingPreview -> Icons.Filled.Pause
+                    !hasBitmap && isLive -> Icons.Filled.LiveTv
+                    else -> Icons.Filled.PlayArrow
+                },
+                contentDescription = if (isPlayingPreview) "Pausar preview" else "Reproducir preview",
+                tint = if (isPlayingPreview) MaterialTheme.colorScheme.onPrimary else Color.White,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VideoThumbDurationBadge(
+    label: String,
+    isLive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(4.dp),
+        color = if (isLive) MaterialTheme.colorScheme.error else Color.Black.copy(alpha = 0.78f)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold).tabular(),
+            color = if (isLive) MaterialTheme.colorScheme.onError else Color.White,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+        )
     }
 }
 

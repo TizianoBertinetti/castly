@@ -1,5 +1,6 @@
 package com.personal.castly.ui.iptv
 
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +73,7 @@ import com.personal.castly.data.iptv.IptvPlaylist
 import com.personal.castly.data.iptv.IptvStore
 import com.personal.castly.ui.theme.BrandTitle
 import com.personal.castly.ui.theme.Castly
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,30 +99,119 @@ fun IptvSheet(
     val queue by CastQueue.items.collectAsStateWithLifecycle()
     val queuedUrls = remember(queue) { queue.map { it.url }.toSet() }
 
-    LaunchedEffect(Unit) {
-        IptvStore.ensureLoaded()
+    LaunchedEffect(Unit) { IptvStore.ensureLoaded() }
+
+    val controller = remember(scope) { IptvSheetController(playlists.firstOrNull()?.id, scope) }
+    LaunchedEffect(playlists) { controller.syncWithPlaylists(playlists) }
+    val activePlaylist = remember(playlists, controller.selectedListId) {
+        playlists.firstOrNull { it.id == controller.selectedListId } ?: playlists.firstOrNull()
     }
 
-    var selectedListId by remember { mutableStateOf(playlists.firstOrNull()?.id) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedGroup by remember { mutableStateOf(FILTER_ALL) }
-    var busy by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var showImportUrlDialog by remember { mutableStateOf(false) }
-    var listToDelete by remember { mutableStateOf<IptvPlaylist?>(null) }
+    val pickLocalM3u = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || controller.busy) return@rememberLauncherForActivityResult
+        controller.importLocalM3u(context, uri.toString())
+    }
 
-    LaunchedEffect(playlists) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        IptvSheetContent(
+            state = IptvSheetState(
+                playlists = playlists,
+                activePlaylist = activePlaylist,
+                favoriteUrls = favoriteUrls,
+                queuedUrls = queuedUrls,
+                loadingPlaylists = loadingPlaylists,
+                busy = controller.busy,
+                statusMessage = controller.statusMessage,
+                searchQuery = controller.searchQuery,
+                selectedGroup = controller.selectedGroup
+            ),
+            actions = IptvSheetActions(
+                onOpenImportUrl = { controller.showImportUrlDialog = true },
+                onPickLocalM3u = { pickLocalM3u.launch(arrayOf("*/*")) },
+                onSelectPlaylist = controller::selectPlaylist,
+                onRefreshPlaylist = controller::refreshPlaylist,
+                onRequestDeletePlaylist = { controller.listToDelete = it },
+                onSearchQueryChange = { controller.searchQuery = it },
+                onSelectGroup = { controller.selectedGroup = it },
+                onCastChannel = onCastChannel,
+                onQueueChannel = { video -> controller.statusMessage = onQueueChannel(video) to false }
+            )
+        )
+    }
+
+    if (controller.showImportUrlDialog) {
+        ImportUrlDialog(
+            onConfirm = { url, name ->
+                controller.showImportUrlDialog = false
+                controller.importFromUrl(url, name)
+            },
+            onDismiss = { controller.showImportUrlDialog = false }
+        )
+    }
+    controller.listToDelete?.let { playlist ->
+        DeletePlaylistDialog(
+            playlist = playlist,
+            onConfirm = { controller.deletePlaylist(playlist) },
+            onDismiss = { controller.listToDelete = null }
+        )
+    }
+}
+
+private class IptvSheetController(
+    initialListId: String?,
+    private val scope: CoroutineScope
+) {
+    var selectedListId by mutableStateOf(initialListId)
+    var searchQuery by mutableStateOf("")
+    var selectedGroup by mutableStateOf(FILTER_ALL)
+    var busy by mutableStateOf(false)
+    var statusMessage by mutableStateOf<Pair<String, Boolean>?>(null)
+    var showImportUrlDialog by mutableStateOf(false)
+    var listToDelete by mutableStateOf<IptvPlaylist?>(null)
+
+    fun syncWithPlaylists(playlists: List<IptvPlaylist>) {
         if (playlists.none { it.id == selectedListId }) {
             selectedListId = playlists.firstOrNull()?.id
             selectedGroup = FILTER_ALL
         }
     }
 
-    val activePlaylist = remember(playlists, selectedListId) {
-        playlists.firstOrNull { it.id == selectedListId } ?: playlists.firstOrNull()
+    fun selectPlaylist(playlist: IptvPlaylist) {
+        selectedListId = playlist.id
+        selectedGroup = FILTER_ALL
+        searchQuery = ""
     }
 
-    fun handleImportResult(result: IptvStore.ImportResult, actionLabel: String) {
+    fun importLocalM3u(context: Context, uri: String) {
+        runImportTask("Lista importada") { readAndImportLocalM3u(context, uri) }
+    }
+
+    fun importFromUrl(url: String, name: String) {
+        runImportTask("Lista importada") {
+            withContext(Dispatchers.IO) { IptvStore.importFromUrl(url = url, customName = name) }
+        }
+    }
+
+    fun refreshPlaylist(playlist: IptvPlaylist) {
+        runImportTask("Lista actualizada") {
+            withContext(Dispatchers.IO) { IptvStore.refreshPlaylist(playlist.id) }
+        }
+    }
+
+    fun deletePlaylist(playlist: IptvPlaylist) {
+        IptvStore.deletePlaylist(playlist.id)
+        statusMessage = null
+        listToDelete = null
+    }
+
+    private fun handleImportResult(result: IptvStore.ImportResult, actionLabel: String) {
         when (result) {
             is IptvStore.ImportResult.Success -> {
                 selectedListId = result.playlist.id
@@ -136,330 +226,362 @@ fun IptvSheet(
         }
     }
 
-    val pickLocalM3u = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null || busy) return@rememberLauncherForActivityResult
+    private fun runImportTask(actionLabel: String, block: suspend () -> IptvStore.ImportResult?) {
         scope.launch {
             busy = true
             statusMessage = null
             try {
-                val (fileName, text) = withContext(Dispatchers.IO) {
-                    val name = LocalMediaReader.displayName(context, uri.toString())
-                        ?.substringBeforeLast('.')
-                        ?.trim()
-                        .orEmpty()
-                    val body = LocalMediaReader.readTextBounded(
-                        context,
-                        uri.toString(),
-                        IptvStore.MAX_M3U_BYTES,
-                        "la lista .m3u"
-                    )
-                    name to body
-                }
-                if (text == null) {
+                val res = block()
+                if (res == null) {
                     statusMessage = "No se pudo leer el archivo (máximo 8 MB)" to true
                 } else {
-                    val res = withContext(Dispatchers.IO) {
-                        IptvStore.importFromText(name = fileName.ifBlank { "Lista local" }, rawText = text)
-                    }
-                    handleImportResult(res, "Lista importada")
+                    handleImportResult(res, actionLabel)
                 }
             } finally {
                 busy = false
             }
         }
     }
+}
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private suspend fun readAndImportLocalM3u(context: Context, uri: String): IptvStore.ImportResult? {
+    val (fileName, text) = withContext(Dispatchers.IO) {
+        val name = LocalMediaReader.displayName(context, uri)
+            ?.substringBeforeLast('.')
+            ?.trim()
+            .orEmpty()
+        val body = LocalMediaReader.readTextBounded(
+            context,
+            uri,
+            IptvStore.MAX_M3U_BYTES,
+            "la lista .m3u"
+        )
+        name to body
+    }
+    if (text == null) return null
+    return withContext(Dispatchers.IO) {
+        IptvStore.importFromText(name = fileName.ifBlank { "Lista local" }, rawText = text)
+    }
+}
+
+private data class IptvSheetState(
+    val playlists: List<IptvPlaylist>,
+    val activePlaylist: IptvPlaylist?,
+    val favoriteUrls: Set<String>,
+    val queuedUrls: Set<String>,
+    val loadingPlaylists: Boolean,
+    val busy: Boolean,
+    val statusMessage: Pair<String, Boolean>?,
+    val searchQuery: String,
+    val selectedGroup: String
+)
+
+private data class IptvSheetActions(
+    val onOpenImportUrl: () -> Unit,
+    val onPickLocalM3u: () -> Unit,
+    val onSelectPlaylist: (IptvPlaylist) -> Unit,
+    val onRefreshPlaylist: (IptvPlaylist) -> Unit,
+    val onRequestDeletePlaylist: (IptvPlaylist) -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onSelectGroup: (String) -> Unit,
+    val onCastChannel: (VideoUrl) -> Unit,
+    val onQueueChannel: (VideoUrl) -> Unit
+)
+
+@Composable
+private fun IptvSheetContent(
+    state: IptvSheetState,
+    actions: IptvSheetActions
+) {
+    val activePlaylist = state.activePlaylist
+    val groups = remember(activePlaylist) {
+        activePlaylist?.channels.orEmpty().mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }.distinct()
+    }
+    val favCount = remember(activePlaylist, state.favoriteUrls) {
+        activePlaylist?.channels.orEmpty().count { it.url in state.favoriteUrls }
+    }
+    LaunchedEffect(activePlaylist?.id, groups) {
+        if (state.selectedGroup != FILTER_ALL && state.selectedGroup != FILTER_FAVORITES && state.selectedGroup !in groups) {
+            actions.onSelectGroup(FILTER_ALL)
+        }
+    }
+
+    val filtered = remember(activePlaylist, state.searchQuery, state.selectedGroup, state.favoriteUrls) {
+        val q = state.searchQuery.trim()
+        activePlaylist?.channels.orEmpty().filter { ch ->
+            val matchesGroup = when (state.selectedGroup) {
+                FILTER_ALL -> true
+                FILTER_FAVORITES -> ch.url in state.favoriteUrls
+                else -> ch.group?.trim() == state.selectedGroup
+            }
+            val matchesQuery = q.isEmpty() ||
+                ch.name.contains(q, ignoreCase = true) ||
+                ch.group?.contains(q, ignoreCase = true) == true
+            matchesGroup && matchesQuery
+        }
+    }
+
+    // Una sola lista para toda la hoja: con el celular acostado, los controles no dejaban ver los canales
+    LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        val groups = remember(activePlaylist) {
-            activePlaylist?.channels.orEmpty().mapNotNull { it.group?.trim()?.takeIf(String::isNotEmpty) }.distinct()
-        }
-        val favCount = remember(activePlaylist, favoriteUrls) {
-            activePlaylist?.channels.orEmpty().count { it.url in favoriteUrls }
-        }
-        LaunchedEffect(activePlaylist?.id, groups) {
-            if (selectedGroup != FILTER_ALL && selectedGroup != FILTER_FAVORITES && selectedGroup !in groups) {
-                selectedGroup = FILTER_ALL
-            }
-        }
-
-        val filtered = remember(activePlaylist, searchQuery, selectedGroup, favoriteUrls) {
-            val q = searchQuery.trim()
-            activePlaylist?.channels.orEmpty().filter { ch ->
-                val matchesGroup = when (selectedGroup) {
-                    FILTER_ALL -> true
-                    FILTER_FAVORITES -> ch.url in favoriteUrls
-                    else -> ch.group?.trim() == selectedGroup
-                }
-                val matchesQuery = q.isEmpty() ||
-                    ch.name.contains(q, ignoreCase = true) ||
-                    ch.group?.contains(q, ignoreCase = true) == true
-                matchesGroup && matchesQuery
-            }
-        }
-
-        // Una sola lista para toda la hoja: con el celular acostado, los controles no dejaban ver los canales
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            item(key = "controles") {
-                Column {
-                    Text("LISTAS IPTV", style = BrandTitle, color = MaterialTheme.colorScheme.onSurface)
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp, bottom = 10.dp)
-                            .width(32.dp)
-                            .height(2.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
+        item(key = "controles") {
+            Column {
+                IptvControlsHeader(
+                    busy = state.busy,
+                    loadingPlaylists = state.loadingPlaylists,
+                    statusMessage = state.statusMessage,
+                    onOpenImportUrl = actions.onOpenImportUrl,
+                    onPickLocalM3u = actions.onPickLocalM3u
+                )
+                if (activePlaylist == null) {
+                    Spacer(modifier = Modifier.height(18.dp))
                     Text(
-                        text = "Importá tu propia lista .m3u por enlace o archivo local para ver canales en el TV.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (state.loadingPlaylists) {
+                            "Cargando listas guardadas..."
+                        } else {
+                            "Todavía no importaste ninguna lista. Pegá la URL de un archivo .m3u o elegilo desde tu teléfono."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedButton(
-                            onClick = { showImportUrlDialog = true },
-                            enabled = !busy,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = Castly.colors.accentText)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Importar URL", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
-                            onClick = { pickLocalM3u.launch(arrayOf("*/*")) },
-                            enabled = !busy,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Castly.colors.accentText)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Archivo .m3u", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    if (busy || loadingPlaylists) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    statusMessage?.let { (msg, isError) ->
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
-                    }
-
-                    if (activePlaylist == null) {
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Text(
-                            text = if (loadingPlaylists) {
-                                "Cargando listas guardadas..."
-                            } else {
-                                "Todavía no importaste ninguna lista. Pegá la URL de un archivo .m3u o elegilo desde tu teléfono."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(32.dp))
-                    } else {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                items(playlists, key = { it.id }) { pl ->
-                                    FilterChip(
-                                        selected = pl.id == activePlaylist.id,
-                                        onClick = {
-                                            selectedListId = pl.id
-                                            selectedGroup = FILTER_ALL
-                                            searchQuery = ""
-                                        },
-                                        label = { Text("${pl.name} (${pl.channels.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                        shape = CircleShape,
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    )
-                                }
-                            }
-                            if (activePlaylist.sourceUrl != null) {
-                                IconButton(
-                                    enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            statusMessage = null
-                                            try {
-                                                val res = withContext(Dispatchers.IO) {
-                                                    IptvStore.refreshPlaylist(activePlaylist.id)
-                                                }
-                                                handleImportResult(res, "Lista actualizada")
-                                            } finally {
-                                                busy = false
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Actualizar lista ${activePlaylist.name}")
-                                }
-                            }
-                            IconButton(
-                                enabled = !busy,
-                                onClick = { listToDelete = activePlaylist }
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Eliminar lista ${activePlaylist.name}")
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Buscar canal…") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            trailingIcon = if (searchQuery.isNotEmpty()) ({
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
-                                }
-                            }) else null,
-                            singleLine = true,
-                            shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
-                        ) {
-                            item(key = FILTER_ALL) {
-                                GroupChip(
-                                    label = "Todos",
-                                    selected = selectedGroup == FILTER_ALL,
-                                    onClick = { selectedGroup = FILTER_ALL }
-                                )
-                            }
-                            item(key = FILTER_FAVORITES) {
-                                GroupChip(
-                                    label = "Favoritos ($favCount)",
-                                    selected = selectedGroup == FILTER_FAVORITES,
-                                    onClick = { selectedGroup = FILTER_FAVORITES }
-                                )
-                            }
-                            items(groups, key = { it }) { group ->
-                                GroupChip(
-                                    label = group,
-                                    selected = selectedGroup == group,
-                                    onClick = { selectedGroup = group }
-                                )
-                            }
-                        }
-
-                        if (filtered.isEmpty()) {
-                            Text(
-                                text = "No hay canales que coincidan con ese filtro.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
-                    }
-                }
-            }
-            if (activePlaylist != null) {
-                items(filtered, key = { it.url }) { channel ->
-                    IptvChannelRow(
-                        channel = channel,
-                        isFavorite = channel.url in favoriteUrls,
-                        inQueue = channel.url in queuedUrls,
-                        onCast = { onCastChannel(channel.toVideoUrl()) },
-                        onToggleFavorite = { IptvStore.toggleFavorite(channel.url) },
-                        onAddToQueue = {
-                            val feedback = onQueueChannel(channel.toVideoUrl())
-                            statusMessage = feedback to false
-                        }
+                    Spacer(modifier = Modifier.height(32.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PlaylistSelectorRow(
+                        playlists = state.playlists,
+                        activePlaylist = activePlaylist,
+                        busy = state.busy,
+                        onSelectPlaylist = actions.onSelectPlaylist,
+                        onRefresh = { actions.onRefreshPlaylist(activePlaylist) },
+                        onDelete = { actions.onRequestDeletePlaylist(activePlaylist) }
                     )
+                    ChannelFilterControls(
+                        searchQuery = state.searchQuery,
+                        onSearchQueryChange = actions.onSearchQueryChange,
+                        selectedGroup = state.selectedGroup,
+                        groups = groups,
+                        favCount = favCount,
+                        onSelectGroup = actions.onSelectGroup
+                    )
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = "No hay canales que coincidan con ese filtro.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 24.dp)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                 }
             }
         }
-    }
-
-    if (showImportUrlDialog) {
-        ImportUrlDialog(
-            onConfirm = { url, name ->
-                showImportUrlDialog = false
-                scope.launch {
-                    busy = true
-                    statusMessage = null
-                    try {
-                        val res = withContext(Dispatchers.IO) {
-                            IptvStore.importFromUrl(url = url, customName = name)
-                        }
-                        handleImportResult(res, "Lista importada")
-                    } finally {
-                        busy = false
-                    }
-                }
-            },
-            onDismiss = { showImportUrlDialog = false }
-        )
-    }
-
-    listToDelete?.let { playlist ->
-        AlertDialog(
-            onDismissRequest = { listToDelete = null },
-            title = { Text("Eliminar lista IPTV") },
-            text = { Text("¿Querés borrar \"${playlist.name}\" de tus listas guardadas?") },
-            confirmButton = {
-                Button(onClick = {
-                    IptvStore.deletePlaylist(playlist.id)
-                    statusMessage = null
-                    listToDelete = null
-                }) { Text("Eliminar") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { listToDelete = null },
-                    colors = ButtonDefaults.textButtonColors(contentColor = Castly.colors.accentText)
-                ) { Text("Cancelar") }
+        if (activePlaylist != null) {
+            items(filtered, key = { it.url }) { channel ->
+                IptvChannelRow(
+                    channel = channel,
+                    isFavorite = channel.url in state.favoriteUrls,
+                    inQueue = channel.url in state.queuedUrls,
+                    onCast = { actions.onCastChannel(channel.toVideoUrl()) },
+                    onToggleFavorite = { IptvStore.toggleFavorite(channel.url) },
+                    onAddToQueue = { actions.onQueueChannel(channel.toVideoUrl()) }
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun IptvControlsHeader(
+    busy: Boolean,
+    loadingPlaylists: Boolean,
+    statusMessage: Pair<String, Boolean>?,
+    onOpenImportUrl: () -> Unit,
+    onPickLocalM3u: () -> Unit
+) {
+    Text("LISTAS IPTV", style = BrandTitle, color = MaterialTheme.colorScheme.onSurface)
+    Box(
+        modifier = Modifier
+            .padding(top = 2.dp, bottom = 10.dp)
+            .width(32.dp)
+            .height(2.dp)
+            .background(MaterialTheme.colorScheme.primary)
+    )
+    Text(
+        text = "Importá tu propia lista .m3u por enlace o archivo local para ver canales en el TV.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OutlinedButton(
+            onClick = onOpenImportUrl,
+            enabled = !busy,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp), tint = Castly.colors.accentText)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Importar URL", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        OutlinedButton(
+            onClick = onPickLocalM3u,
+            enabled = !busy,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp), tint = Castly.colors.accentText)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Archivo .m3u", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    if (busy || loadingPlaylists) {
+        Spacer(modifier = Modifier.height(10.dp))
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = MaterialTheme.colorScheme.primary
         )
     }
+
+    statusMessage?.let { (msg, isError) ->
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistSelectorRow(
+    playlists: List<IptvPlaylist>,
+    activePlaylist: IptvPlaylist,
+    busy: Boolean,
+    onSelectPlaylist: (IptvPlaylist) -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            items(playlists, key = { it.id }) { pl ->
+                FilterChip(
+                    selected = pl.id == activePlaylist.id,
+                    onClick = { onSelectPlaylist(pl) },
+                    label = { Text("${pl.name} (${pl.channels.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    shape = CircleShape,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                )
+            }
+        }
+        if (activePlaylist.sourceUrl != null) {
+            IconButton(enabled = !busy, onClick = onRefresh) {
+                Icon(Icons.Default.Refresh, contentDescription = "Actualizar lista ${activePlaylist.name}")
+            }
+        }
+        IconButton(enabled = !busy, onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "Eliminar lista ${activePlaylist.name}")
+        }
+    }
+}
+
+@Composable
+private fun ChannelFilterControls(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    selectedGroup: String,
+    groups: List<String>,
+    favCount: Int,
+    onSelectGroup: (String) -> Unit
+) {
+    OutlinedTextField(
+        value = searchQuery,
+        onValueChange = onSearchQueryChange,
+        placeholder = { Text("Buscar canal…") },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = if (searchQuery.isNotEmpty()) ({
+            IconButton(onClick = { onSearchQueryChange("") }) {
+                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+            }
+        }) else null,
+        singleLine = true,
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+    ) {
+        item(key = FILTER_ALL) {
+            GroupChip(
+                label = "Todos",
+                selected = selectedGroup == FILTER_ALL,
+                onClick = { onSelectGroup(FILTER_ALL) }
+            )
+        }
+        item(key = FILTER_FAVORITES) {
+            GroupChip(
+                label = "Favoritos ($favCount)",
+                selected = selectedGroup == FILTER_FAVORITES,
+                onClick = { onSelectGroup(FILTER_FAVORITES) }
+            )
+        }
+        items(groups, key = { it }) { group ->
+            GroupChip(
+                label = group,
+                selected = selectedGroup == group,
+                onClick = { onSelectGroup(group) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeletePlaylistDialog(
+    playlist: IptvPlaylist,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Eliminar lista IPTV") },
+        text = { Text("¿Querés borrar \"${playlist.name}\" de tus listas guardadas?") },
+        confirmButton = {
+            Button(onClick = onConfirm) { Text("Eliminar") }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = Castly.colors.accentText)
+            ) { Text("Cancelar") }
+        }
+    )
 }
 
 @Composable

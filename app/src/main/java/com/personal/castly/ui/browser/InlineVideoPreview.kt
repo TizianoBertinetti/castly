@@ -91,6 +91,35 @@ import okhttp3.Call
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
+private class PreviewPlaybackState {
+    var isPlaying by mutableStateOf(true)
+    var playbackState by mutableIntStateOf(Player.STATE_BUFFERING)
+    var hasError by mutableStateOf(false)
+    var errorMessage by mutableStateOf<String?>(null)
+    var isLiveStream by mutableStateOf(false)
+    var currentPosMs by mutableLongStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
+
+    val statusText: String
+        get() = when {
+            hasError -> "Error"
+            isLiveStream -> "EN VIVO"
+            playbackState == Player.STATE_BUFFERING -> "Cargando…"
+            playbackState == Player.STATE_ENDED -> "Finalizado"
+            isPlaying -> "Reproduciendo"
+            else -> "Pausado"
+        }
+}
+
+private data class PreviewCardActions(
+    val onRetry: () -> Unit,
+    val onTogglePlayPause: () -> Unit,
+    val onSeekForward: () -> Unit,
+    val onToggleMute: () -> Unit,
+    val onClose: () -> Unit,
+    val onSendToTv: () -> Unit
+)
+
 /**
  * Reproductor compacto 16:9 con Media3 para comprobar el video antes de mandarlo al TV.
  * Arranca silenciado y libera el decodificador en cuanto se cierra o se envía al TV.
@@ -113,17 +142,9 @@ fun InlineVideoPreview(
     }
 
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     var retryNonce by remember(video.url) { mutableIntStateOf(0) }
-    var isPlaying by remember(video.url, retryNonce) { mutableStateOf(true) }
     var isMuted by remember(video.url) { mutableStateOf(true) }
-    var playbackState by remember(video.url, retryNonce) { mutableIntStateOf(Player.STATE_BUFFERING) }
-    var hasError by remember(video.url, retryNonce) { mutableStateOf(false) }
-    var errorMessage by remember(video.url, retryNonce) { mutableStateOf<String?>(null) }
-    var isLiveStream by remember(video.url, retryNonce) { mutableStateOf(false) }
-    var currentPosMs by remember(video.url, retryNonce) { mutableLongStateOf(0L) }
-    var durationMs by remember(video.url, retryNonce) { mutableLongStateOf(0L) }
-
+    val playback = remember(video.url, retryNonce) { PreviewPlaybackState() }
     val released = remember(video.url, retryNonce) { AtomicBoolean(false) }
     val player = remember(video.url, retryNonce) {
         buildPreviewPlayer(context.applicationContext, video).apply {
@@ -143,25 +164,111 @@ fun InlineVideoPreview(
         }
     }
 
+    PreviewPlayerEffects(
+        player = player,
+        retryNonce = retryNonce,
+        playback = playback,
+        released = released,
+        onRelease = ::releasePlayer
+    )
+
+    val actions = buildPreviewCardActions(
+        player = player,
+        playback = playback,
+        released = released,
+        onRetry = {
+            releasePlayer()
+            retryNonce++
+        },
+        onToggleMute = {
+            val nextMuted = !isMuted
+            isMuted = nextMuted
+            if (!released.get()) player.volume = if (nextMuted) 0f else 1f
+        },
+        onClose = {
+            releasePlayer()
+            onClose()
+        },
+        onSendToTv = {
+            releasePlayer()
+            onSendToTv()
+        }
+    )
+
+    PreviewPlayerCard(
+        player = player,
+        released = released,
+        playback = playback,
+        isMuted = isMuted,
+        actions = actions,
+        modifier = modifier
+    )
+}
+
+private fun buildPreviewCardActions(
+    player: ExoPlayer,
+    playback: PreviewPlaybackState,
+    released: AtomicBoolean,
+    onRetry: () -> Unit,
+    onToggleMute: () -> Unit,
+    onClose: () -> Unit,
+    onSendToTv: () -> Unit
+): PreviewCardActions = PreviewCardActions(
+    onRetry = onRetry,
+    onTogglePlayPause = {
+        if (!released.get()) {
+            when {
+                playback.playbackState == Player.STATE_ENDED -> {
+                    player.seekTo(0L)
+                    player.play()
+                }
+                player.isPlaying -> player.pause()
+                else -> player.play()
+            }
+        }
+    },
+    onSeekForward = {
+        if (!released.get()) {
+            val next = playback.currentPosMs + 15_000L
+            val clamped = if (playback.durationMs > 0L) next.coerceAtMost(playback.durationMs) else next
+            player.seekTo(clamped)
+            playback.currentPosMs = clamped
+        }
+    },
+    onToggleMute = onToggleMute,
+    onClose = onClose,
+    onSendToTv = onSendToTv
+)
+
+@Composable
+private fun PreviewPlayerEffects(
+    player: ExoPlayer,
+    retryNonce: Int,
+    playback: PreviewPlaybackState,
+    released: AtomicBoolean,
+    onRelease: () -> Unit
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     DisposableEffect(player, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                playbackState = state
-                isLiveStream = player.isCurrentMediaItemLive
+                playback.playbackState = state
+                playback.isLiveStream = player.isCurrentMediaItemLive
                 if (state == Player.STATE_READY) {
-                    hasError = false
-                    errorMessage = null
-                    durationMs = player.duration.takeIf { it > 0L } ?: 0L
+                    playback.hasError = false
+                    playback.errorMessage = null
+                    playback.durationMs = player.duration.takeIf { it > 0L } ?: 0L
                 }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+                playback.isPlaying = playing
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                hasError = true
-                errorMessage = error.localizedMessage ?: "No se pudo reproducir el preview"
+                playback.hasError = true
+                playback.errorMessage = error.localizedMessage ?: "No se pudo reproducir el preview"
             }
         }
         val lifecycleObserver = LifecycleEventObserver { _, event ->
@@ -174,28 +281,30 @@ fun InlineVideoPreview(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             player.removeListener(listener)
-            releasePlayer()
+            onRelease()
         }
     }
 
-    LaunchedEffect(player, retryNonce, hasError) {
-        while (isActive && !hasError && !released.get()) {
-            currentPosMs = player.currentPosition.coerceAtLeast(0L)
-            durationMs = player.duration.takeIf { it > 0L } ?: 0L
-            isLiveStream = player.isCurrentMediaItemLive
-            delay(if (isPlaying) 250L else 600L)
+    LaunchedEffect(player, retryNonce, playback.hasError) {
+        while (isActive && !playback.hasError && !released.get()) {
+            playback.currentPosMs = player.currentPosition.coerceAtLeast(0L)
+            playback.durationMs = player.duration.takeIf { it > 0L } ?: 0L
+            playback.isLiveStream = player.isCurrentMediaItemLive
+            delay(if (playback.isPlaying) 250L else 600L)
         }
     }
+}
 
-    val statusText = when {
-        hasError -> "Error"
-        isLiveStream -> "EN VIVO"
-        playbackState == Player.STATE_BUFFERING -> "Cargando…"
-        playbackState == Player.STATE_ENDED -> "Finalizado"
-        isPlaying -> "Reproduciendo"
-        else -> "Pausado"
-    }
-
+@OptIn(UnstableApi::class)
+@Composable
+private fun PreviewPlayerCard(
+    player: ExoPlayer,
+    released: AtomicBoolean,
+    playback: PreviewPlaybackState,
+    isMuted: Boolean,
+    actions: PreviewCardActions,
+    modifier: Modifier = Modifier
+) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -203,129 +312,17 @@ fun InlineVideoPreview(
         border = BorderStroke(1.dp, Castly.colors.divider)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                    .background(Color.Black)
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            keepScreenOn = false
-                            setShutterBackgroundColor(android.graphics.Color.BLACK)
-                        }
-                    },
-                    update = { view ->
-                        val target = if (released.get()) null else player
-                        if (view.player !== target) view.player = target
-                    },
-                    onRelease = { view ->
-                        view.player = null
-                    }
-                )
+            PreviewVideoStage(
+                player = player,
+                released = released,
+                playback = playback,
+                onRetry = actions.onRetry,
+                onClose = actions.onClose
+            )
 
-                // Degradado superior mínimo para legibilidad de los indicadores de preview
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
-                            )
-                        )
-                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    ) {
-                        Text(
-                            text = "PREVIEW",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isLiveStream) MaterialTheme.colorScheme.error else Color.Black.copy(alpha = 0.6f)
-                    ) {
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(
-                        onClick = {
-                            releasePlayer()
-                            onClose()
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Cerrar preview",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                if (playbackState == Player.STATE_BUFFERING && !hasError) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(32.dp),
-                        color = Color.White,
-                        strokeWidth = 3.dp
-                    )
-                }
-
-                if (hasError) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = errorMessage ?: "No se pudo cargar el preview",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                releasePlayer()
-                                retryNonce++
-                            },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reintentar", color = Color.White)
-                        }
-                    }
-                }
-            }
-
-            if (!isLiveStream && durationMs > 0L) {
+            if (!playback.isLiveStream && playback.durationMs > 0L) {
                 LinearProgressIndicator(
-                    progress = { (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) },
+                    progress = { (playback.currentPosMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp),
@@ -334,120 +331,265 @@ fun InlineVideoPreview(
                 )
             }
 
-            Row(
+            PreviewTransportControls(
+                playback = playback,
+                isMuted = isMuted,
+                onTogglePlayPause = actions.onTogglePlayPause,
+                onSeekForward = actions.onSeekForward,
+                onToggleMute = actions.onToggleMute
+            )
+
+            PreviewActionButtons(
+                onClose = actions.onClose,
+                onSendToTv = actions.onSendToTv,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            )
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PreviewVideoStage(
+    player: ExoPlayer,
+    released: AtomicBoolean,
+    playback: PreviewPlaybackState,
+    onRetry: () -> Unit,
+    onClose: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    keepScreenOn = false
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                }
+            },
+            update = { view ->
+                val target = if (released.get()) null else player
+                if (view.player !== target) view.player = target
+            },
+            onRelease = { view ->
+                view.player = null
+            }
+        )
+
+        PreviewStageTopBar(
+            statusText = playback.statusText,
+            isLiveStream = playback.isLiveStream,
+            onClose = onClose,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        if (playback.playbackState == Player.STATE_BUFFERING && !playback.hasError) {
+            CircularProgressIndicator(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(
-                    onClick = {
-                        if (released.get()) return@IconButton
-                        if (playbackState == Player.STATE_ENDED) {
-                            player.seekTo(0L)
-                            player.play()
-                        } else if (player.isPlaying) {
-                            player.pause()
-                        } else {
-                            player.play()
-                        }
-                    },
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isPlaying) "Pausar preview" else "Reproducir preview",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                    .align(Alignment.Center)
+                    .size(32.dp),
+                color = Color.White,
+                strokeWidth = 3.dp
+            )
+        }
 
-                if (!isLiveStream && !hasError) {
-                    TextButton(
-                        onClick = {
-                            if (released.get()) return@TextButton
-                            val next = currentPosMs + 15_000L
-                            val clamped = if (durationMs > 0L) next.coerceAtMost(durationMs) else next
-                            player.seekTo(clamped)
-                            currentPosMs = clamped
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("+15s", style = MaterialTheme.typography.labelLarge.tabular())
-                    }
-                }
+        if (playback.hasError) {
+            PreviewErrorOverlay(
+                errorMessage = playback.errorMessage,
+                onRetry = onRetry
+            )
+        }
+    }
+}
 
-                val clockLabel = when {
-                    isLiveStream -> "En vivo"
-                    durationMs > 0L -> "${formatPreviewDuration(currentPosMs)} / ${formatPreviewDuration(durationMs)}"
-                    currentPosMs > 0L -> formatPreviewDuration(currentPosMs)
-                    else -> ""
-                }
-                if (clockLabel.isNotEmpty()) {
-                    Text(
-                        text = clockLabel,
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                FilterChip(
-                    selected = !isMuted,
-                    onClick = {
-                        val nextMuted = !isMuted
-                        isMuted = nextMuted
-                        if (!released.get()) player.volume = if (nextMuted) 0f else 1f
-                    },
-                    label = { Text(if (isMuted) "Mudo" else "Sonido", style = MaterialTheme.typography.labelMedium) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    shape = CircleShape,
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+@Composable
+private fun PreviewStageTopBar(
+    statusText: String,
+    isLiveStream: Boolean,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Degradado superior mínimo para legibilidad de los indicadores de preview
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
                 )
-            }
+            )
+            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.primary
+        ) {
+            Text(
+                text = "PREVIEW",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (isLiveStream) MaterialTheme.colorScheme.error else Color.Black.copy(alpha = 0.6f)
+        ) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier.size(36.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = "Cerrar preview",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+@Composable
+private fun PreviewErrorOverlay(
+    errorMessage: String?,
+    onRetry: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.78f))
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = errorMessage ?: "No se pudo cargar el preview",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onRetry,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f))
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Reintentar", color = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun PreviewTransportControls(
+    playback: PreviewPlaybackState,
+    isMuted: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onSeekForward: () -> Unit,
+    onToggleMute: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        IconButton(
+            onClick = onTogglePlayPause,
+            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+        ) {
+            Icon(
+                imageVector = if (playback.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (playback.isPlaying) "Pausar preview" else "Reproducir preview",
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        if (!playback.isLiveStream && !playback.hasError) {
+            TextButton(
+                onClick = onSeekForward,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                OutlinedButton(
-                    onClick = {
-                        releasePlayer()
-                        onClose()
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Ocultar")
-                }
-                Button(
-                    onClick = {
-                        releasePlayer()
-                        onSendToTv()
-                    },
-                    modifier = Modifier.weight(1.4f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Cast,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Enviar al TV")
-                }
+                Text("+15s", style = MaterialTheme.typography.labelLarge.tabular())
             }
+        }
+
+        val clockLabel = when {
+            playback.isLiveStream -> "En vivo"
+            playback.durationMs > 0L -> "${formatPreviewDuration(playback.currentPosMs)} / ${formatPreviewDuration(playback.durationMs)}"
+            playback.currentPosMs > 0L -> formatPreviewDuration(playback.currentPosMs)
+            else -> ""
+        }
+        if (clockLabel.isNotEmpty()) {
+            Text(
+                text = clockLabel,
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        FilterChip(
+            selected = !isMuted,
+            onClick = onToggleMute,
+            label = { Text(if (isMuted) "Mudo" else "Sonido", style = MaterialTheme.typography.labelMedium) },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            shape = CircleShape,
+            colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        )
+    }
+}
+
+@Composable
+private fun PreviewActionButtons(
+    onClose: () -> Unit,
+    onSendToTv: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f)) {
+            Text("Ocultar")
+        }
+        Button(onClick = onSendToTv, modifier = Modifier.weight(1.4f)) {
+            Icon(
+                imageVector = Icons.Filled.Cast,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Enviar al TV")
         }
     }
 }
@@ -465,79 +607,70 @@ private fun WebSocketPreviewPlaceholder(
         border = BorderStroke(1.dp, Castly.colors.divider)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-                    .background(Color(0xFF101319))
-                    .padding(12.dp)
+            WebSocketPreviewStage(onClose = onClose)
+            PreviewActionButtons(
+                onClose = onClose,
+                onSendToTv = onSendToTv,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebSocketPreviewStage(onClose: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+            .background(Color(0xFF101319))
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.error
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.error
-                    ) {
-                        Text(
-                            text = "PREVIEW · VIVO WS",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Cerrar preview",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.LiveTv,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(32.dp)
-                    )
-                    Text(
-                        text = "Stream en vivo por WebSocket — envialo al TV para verlo",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.88f),
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = "PREVIEW · VIVO WS",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f)) {
-                    Text("Ocultar")
-                }
-                Button(onClick = onSendToTv, modifier = Modifier.weight(1.4f)) {
-                    Icon(
-                        imageVector = Icons.Filled.Cast,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Enviar al TV")
-                }
+            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Cerrar preview",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
             }
+        }
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.LiveTv,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(32.dp)
+            )
+            Text(
+                text = "Stream en vivo por WebSocket — envialo al TV para verlo",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.88f),
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
