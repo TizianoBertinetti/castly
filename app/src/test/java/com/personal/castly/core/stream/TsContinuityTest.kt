@@ -187,5 +187,91 @@ class TsContinuityTest {
         val pts = TsContinuity.readTs(out, 21)
         assertTrue("el PTS sigue después de lo enviado ($pts)", pts > 900_000L)
         assertEquals(3_000L, pts - pcrOf(out))
+        // Todos los bits del reloj, no solo los más bajos
+        for (pcr in listOf(0x1_5555_5555L, 0xAAAA_AAABL)) {
+            val moved = sentUntil906000().process(withPcr(pcr, pcr + 3_000), true)
+            assertEquals(903_900L, pcrOf(moved))
+            assertEquals(906_900L, TsContinuity.readTs(moved, 21))
+        }
+    }
+
+    /** Como [packet], pero con decodificación y presentación distintas y el tipo de flujo que se pida. */
+    private fun packetWithDts(pid: Int, pts: Long, dts: Long, streamId: Int = 0xE0): ByteArray =
+        packet(pid, 0, pts).also {
+            it[7] = streamId.toByte()
+            it[11] = 0xC0.toByte()
+            it[12] = 10
+            it[18] = 0x10
+            TsContinuity.writeTs(it, 18, dts)
+        }
+
+    /** Video hasta 903.000 con un PES cada 3.000: lo enviado termina en 906.000. */
+    private fun sentUntil906000() = TsContinuity().apply {
+        process(segment(packet(video, 0, 900_000), packet(video, 1, 903_000)), false)
+    }
+
+    @Test
+    fun decodeAndPresentationTimesMoveTogether() {
+        val out = sentUntil906000().process(segment(packetWithDts(video, pts = 7_000, dts = 1_000)), true)
+        // Manda el de decodificación: es el primero que necesita la tele
+        assertEquals(906_900L, TsContinuity.readTs(out, 18))
+        assertEquals(912_900L, pts(out, 0))
+    }
+
+    @Test
+    fun smallOverlapsAndGapsAreLeftAlone() {
+        fun next(pts: Long) = pts(sentUntil906000().process(segment(packet(video, 0, pts)), false), 0)
+        assertEquals("un segundo de superposición", 816_000L, next(816_000))
+        assertEquals("más de un segundo es un salto", 906_900L, next(815_999))
+        assertEquals("tres segundos de hueco", 1_176_000L, next(1_176_000))
+        assertEquals("más de tres es un salto", 906_900L, next(1_176_001))
+    }
+
+    @Test
+    fun continuesAfterTheTrackThatEndsLast() {
+        val ts = TsContinuity()
+        ts.process(
+            segment(packet(video, 0, 900_000), packet(audio, 0, 900_000), packet(video, 1, 903_000), packet(audio, 1, 909_000)),
+            false
+        )
+        // Y se acomoda con la pista que empieza primero, aunque venga segunda
+        val out = ts.process(segment(packet(video, 0, 5_000), packet(audio, 0, 2_000)), true)
+        assertEquals(918_900L, pts(out, 1))
+        assertEquals(921_900L, pts(out, 0))
+    }
+
+    @Test
+    fun aHoleIsNotTheLengthOfAFrame() {
+        fun nextAfter(second: Long): Long {
+            val ts = TsContinuity()
+            ts.process(segment(packet(video, 0, 0), packet(video, 1, second)), false)
+            return pts(ts.process(segment(packet(video, 0, 0)), true), 0)
+        }
+        assertEquals(89_999L * 2 + 900, nextAfter(89_999))
+        assertEquals(90_000L + 900, nextAfter(90_000))
+    }
+
+    @Test
+    fun packetsWithoutPayloadRepeatTheCounter() {
+        fun adaptationOnly(cc: Int) = packet(video, cc).also { it[3] = (0x20 or cc).toByte(); it[4] = 183.toByte(); it[5] = 0 }
+        val out = TsContinuity().process(
+            segment(adaptationOnly(9), packet(video, 5), adaptationOnly(0), packet(video, 0), adaptationOnly(3)), false
+        )
+        assertEquals(listOf(9, 5, 5, 6, 6), (0..4).map { cc(out, it) })
+        assertEquals("lo demás del encabezado no cambia", 0x20, out[2 * 188 + 3].toInt() and 0xF0)
+    }
+
+    @Test
+    fun paddingAndNullPacketsAreNotTouched() {
+        for (streamId in listOf(0xBE, 0xBF, 0xF0)) {
+            val out = sentUntil906000().process(segment(packetWithDts(video, 7_000, 1_000, streamId)), true)
+            assertEquals("tipo $streamId", 7_000L, pts(out, 0))
+        }
+        for (streamId in listOf(0xBD, 0xC0, 0xEF)) {
+            val out = sentUntil906000().process(segment(packetWithDts(video, 7_000, 1_000, streamId)), true)
+            assertEquals("tipo $streamId", 912_900L, pts(out, 0))
+        }
+        val nulls = TsContinuity().process(segment(packet(0x1FFF, 4), packet(0x1FFF, 4)), false)
+        assertEquals(listOf(4, 4), (0..1).map { cc(nulls, it) })
     }
 }

@@ -129,4 +129,17 @@ class TrackSelectionTest {
     private companion object {
         const val TEMPLATE = "<SegmentTemplate timescale=\"1\" duration=\"4\" startNumber=\"1\" initialization=\"\$RepresentationID\$_i.mp4\" media=\"\$RepresentationID\$_\$Number\$.m4s\"/>"
     }
+
+    @Test
+    fun `si ninguna calidad entra va la mas chica, y el Dolby solo si no hay otra`() {
+        fun pick(max: Int, vararg v: String) = HlsPlaylist.pickVariant(
+            HlsPlaylist.parseMaster(master(*v.flatMap { listOf("#EXT-X-STREAM-INF:$it", it.substringAfter("RESOLUTION=").take(9).lowercase() + v.indexOf(it)) }.toTypedArray()), base), max
+        )!!.let { it.height to it.bandwidth }
+        val fhd = """BANDWIDTH=900,CODECS="avc1.6,ec-3",RESOLUTION=1920x1080"""
+        val fhdAac = """BANDWIDTH=800,CODECS="avc1.6,mp4a.40.2",RESOLUTION=1920x1080"""
+        val hd = """BANDWIDTH=300,CODECS="avc1.6,mp4a.40.2",RESOLUTION=1280x720"""
+        assertEquals(720 to 300L, pick(480, fhd, hd))
+        assertEquals(1080 to 800L, pick(1080, fhd, fhdAac, hd))
+        assertEquals("no baja de calidad por el Dolby", 1080 to 900L, pick(1080, fhd, hd))
+    }
 }

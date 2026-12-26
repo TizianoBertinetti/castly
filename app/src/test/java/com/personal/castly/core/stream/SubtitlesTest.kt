@@ -4,6 +4,7 @@ import com.personal.castly.core.sniffer.SubtitleTrack
 import com.personal.castly.core.sniffer.VideoSnifferClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -139,5 +140,45 @@ class SubtitlesTest {
         )
         val unshifted = Subtitles.Track(Subtitles.parse(srt), "x", "es").toVtt()
         assertTrue(unshifted.startsWith("WEBVTT\r\n\r\n00:00:05.000 --> 00:00:07.500\r\nA -> B\r\n\r\n"))
+    }
+
+    @Test
+    fun `los automaticos que ruedan quedan sin renglones repetidos`() {
+        fun cue(from: String, to: String, vararg lines: String) = "00:00:$from --> 00:00:$to\n" + lines.joinToString("\n") + "\n"
+        val rolling = "WEBVTT\n\n" + listOf(
+            cue("01.000", "02.000", "hola"),
+            cue("02.000", "02.010", "hola"),
+            cue("02.010", "03.000", "hola", "qué tal"),
+            cue("03.000", "03.010", "qué tal"),
+            cue("03.010", "04.000", "qué tal", "todo bien"),
+            cue("04.000", "04.010", "todo bien")
+        ).joinToString("\n")
+        assertEquals(listOf("hola", "qué tal", "todo bien"), Subtitles.parse(rolling).map { it.text })
+        // Con solo dos destellos no son automáticos: una repetición puede ser del diálogo
+        assertEquals(4, Subtitles.parse(rolling.substringBeforeLast("00:00:03.010")).size)
+    }
+
+    @Test
+    fun `un numero pegado al subtitulo siguiente no es texto, pero uno dicho si`() {
+        val cues = Subtitles.parse("1\n00:00:01,000 --> 00:00:02,000\nhola\n2\n00:00:03,000 --> 00:00:04,000\n1984\n\n3\n00:00:05,000 --> 00:00:05,000\nsin duración\n")
+        assertEquals(listOf("hola", "1984"), cues.map { it.text })
+    }
+
+    @Test
+    fun `UTF-16 en los dos ordenes`() {
+        val text = "¿Qué?"
+        assertEquals(text, Subtitles.decodeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE)))
+        assertEquals(text, Subtitles.decodeBytes(byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + text.toByteArray(Charsets.UTF_16BE)))
+        assertEquals("", Subtitles.decodeBytes(ByteArray(0)))
+    }
+
+    @Test
+    fun `adivina el idioma solo si queda claro`() {
+        fun guess(line: String, times: Int) = TrackLanguage.guess(List(times) { Subtitles.Cue(it * 1000L, it * 1000L + 900, line) })
+        assertEquals("es", guess("pero usted está muy bien aquí", 5))
+        assertEquals("en", guess("this is what you have and that", 5))
+        assertNull("menos de 30 palabras", guess("pero usted está muy bien aquí", 4))
+        assertNull("nombres sueltos", guess("Marta Julián Roberto Esteban Lucía", 10))
+        assertNull("mitad y mitad", guess("pero usted aquí you have not", 10))
     }
 }

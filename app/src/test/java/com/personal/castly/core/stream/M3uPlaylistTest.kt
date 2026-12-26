@@ -219,4 +219,20 @@ class M3uPlaylistTest {
         assertEquals("la misma no se duplica", 0, IptvStore.merge(listOf(saved("dos"))))
         assertEquals(2, IptvStore.playlists.value.size)
     }
+
+    @Test
+    fun aceptaLasVariantesDeCabecerasYPoneNombreAlQueNoTiene() {
+        fun channel(info: String, url: String = "https://cdn.ejemplo.net/tv/canal-7.m3u8?x=1") =
+            (M3uPlaylist.parse("#EXTM3U\n$info\n$url\n#EXTINF:-1,Otro\nhttps://cdn.ejemplo.net/otro.m3u8\n") as M3uPlaylist.ParseResult.Success).channels.first()
+        for (key in listOf("http-user-agent", "user-agent")) assertEquals(key, "UA", channel("#EXTINF:-1 $key=\"UA\",Uno").userAgent)
+        for (key in listOf("http-referrer", "http-referer", "referrer", "referer")) {
+            assertEquals(key, "https://r.ejemplo.net", channel("#EXTINF:-1 $key=\"https://r.ejemplo.net\",Uno").referer)
+        }
+        assertEquals("Del tvg", channel("#EXTINF:-1 tvg-name=\"Del tvg\",").name)
+        assertEquals("canal-7", channel("#EXTINF:-1,").name)
+        assertEquals("cdn.ejemplo.net", channel("#EXTINF:-1,", "https://cdn.ejemplo.net/").name)
+        // Lo de un canal no se le pega al siguiente
+        val next = (M3uPlaylist.parse("#EXTM3U\n#EXTINF:-1 user-agent=\"UA\" group-title=\"G\",Uno\nhttps://cdn.ejemplo.net/1.m3u8\nhttps://cdn.ejemplo.net/2.m3u8\n") as M3uPlaylist.ParseResult.Success).channels[1]
+        assertEquals(listOf("2", null, null), listOf(next.name, next.userAgent, next.group))
+    }
 }

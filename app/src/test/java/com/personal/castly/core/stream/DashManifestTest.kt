@@ -353,4 +353,129 @@ class DashManifestTest {
             assertTrue(url, url.startsWith("https://cdn.example.com/a/video"))
         }
     }
+
+    /** Un manifiesto de un solo video; [template] es lo que describe sus pedazos, con # en lugar de `$`. */
+    private fun oneVideo(template: String, mpd: String = """type="static" mediaPresentationDuration="PT20S"""") = DashManifest.parse(
+        """<MPD $mpd><Period><AdaptationSet contentType="video">$template
+           <Representation id="v" bandwidth="9" height="720" codecs="avc1.4d401f"/></AdaptationSet></Period></MPD>""".replace('#', '$'),
+        "https://cdn.example.com/x/m.mpd"
+    )
+
+    private fun segmentsOf(parsed: DashManifest.ParsedDash, now: Double = 0.0) =
+        DashManifest.selectAndBuild(parsed, nowEpochSec = now) { _, _ -> ByteArray(0) }.videoPlaylist
+
+    @Test
+    fun `la linea de tiempo respeta saltos y repeticiones abiertas`() {
+        val list = segmentsOf(
+            oneVideo(
+                """<SegmentTemplate timescale="10" startNumber="5" presentationTimeOffset="100" media="#Number#-#Time#.m4s"><SegmentTimeline>
+                   <S t="100" d="20" r="1"/><S t="160" d="0"/><S t="160" d="30" r="-1"/><S t="220" d="40" r="-1"/>
+                   </SegmentTimeline></SegmentTemplate>"""
+            )
+        )
+        // 100 y 120; salto a 160 y se repite hasta 220; desde ahí hasta el final del período (20 s = 300)
+        assertEquals(
+            listOf("5-100", "6-120", "7-160", "8-190", "9-220", "10-260"),
+            list.segments.map { it.url.substringAfterLast('/').removeSuffix(".m4s") }
+        )
+        assertEquals(listOf(2.0, 2.0, 3.0, 3.0, 4.0, 4.0), list.segments.map { it.durationSec })
+        assertEquals(5L, list.mediaSequence)
+        assertEquals(4.0, list.targetDurationSec, 0.0)
+    }
+
+    @Test
+    fun `en vivo por tiempo la secuencia es el tiempo y no se reinicia al avanzar la ventana`() {
+        fun live(media: String) = segmentsOf(
+            oneVideo(
+                """<SegmentTemplate timescale="1" media="$media"><SegmentTimeline><S t="700" d="5" r="1"/></SegmentTimeline></SegmentTemplate>""",
+                """type="dynamic""""
+            )
+        )
+        assertEquals(listOf(700L, 705L), live("#Time#.m4s").segments.map { it.sequence })
+        assertEquals(listOf(1L, 2L), live("#Number#-#Time#.m4s").segments.map { it.sequence })
+        assertTrue(live("#Time#.m4s").isLive)
+    }
+
+    @Test
+    fun `los pedazos fijos llevan su tiempo y la ventana en vivo no pasa de ocho`() {
+        val template = """<SegmentTemplate timescale="2" duration="10" startNumber="3" presentationTimeOffset="7" media="#Number#-#Time#"/>"""
+        fun names(p: HlsMediaPlaylist) = p.segments.map { it.url.substringAfterLast('/') }
+
+        val vod = segmentsOf(oneVideo(template))
+        assertEquals(listOf("3-7", "4-17", "5-27", "6-37"), names(vod))
+        assertEquals(listOf(3L, 4L, 5L, 6L), vod.segments.map { it.sequence })
+        // Un resto de menos de 0,05 s no achica el último pedazo
+        val almost = segmentsOf(oneVideo(template, """type="static" mediaPresentationDuration="PT15.04S""""))
+        assertEquals(listOf(5.0, 5.0, 5.0, 5.0), almost.segments.map { it.durationSec })
+
+        val live = oneVideo(template, """type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z"""")
+        assertEquals("recién empieza", listOf("3-7"), names(segmentsOf(live, 2.0)))
+        assertEquals(listOf("3-7", "4-17"), names(segmentsOf(live, 10.0)))
+        assertEquals((15L..22L).toList(), segmentsOf(live, 100.0).segments.map { it.sequence })
+        assertEquals("22-197", names(segmentsOf(live, 100.0)).last())
+    }
+
+    /** La pista de video o audio que queda elegida entre [sets]. */
+    private fun chosen(sets: String, choice: StreamChoice = StreamChoice()): DashManifest.SelectedDash {
+        val xml = """<MPD type="static" mediaPresentationDuration="PT4S"><Period>$sets</Period></MPD>"""
+            .replace("<Representation ", """<Representation bandwidth="5" """)
+            .replace("</AdaptationSet>", """<SegmentTemplate duration="4" media="#RepresentationID#"/></AdaptationSet>""".replace('#', '$'))
+        return DashManifest.selectAndBuild(DashManifest.parse(xml, "https://cdn.example.com/m.mpd"), choice) { _, _ -> ByteArray(0) }
+    }
+
+    private fun HlsMediaPlaylist?.track() = this?.segments?.first()?.url?.substringAfterLast('/')
+
+    @Test
+    fun `reconoce el tipo de pista por contenido, formato o codec`() {
+        val video = """<AdaptationSet contentType="video"><Representation id="v" codecs="avc1.4d401f"/></AdaptationSet>"""
+        for (track in listOf(
+            """contentType="audio"><Representation id="a"/>""",
+            """mimeType="audio/mp4"><Representation id="a"/>""",
+            """><Representation id="a" codecs="mp4a.40.2"/>""",
+            """><Representation id="a" codecs="ec-3"/>"""
+        )) {
+            assertEquals(track, "a", chosen("$video<AdaptationSet $track</AdaptationSet>").audioPlaylist.track())
+        }
+        for (track in listOf("""mimeType="video/mp4"><Representation id="v"/>""", """><Representation id="v" codecs="hvc1.1"/>""")) {
+            assertEquals(track, "v", chosen("<AdaptationSet $track</AdaptationSet>").videoPlaylist.track())
+        }
+        for (track in listOf("""contentType="text"><Representation id="s"/>""", """mimeType="application/mp4"><Representation id="s" codecs="stpp"/>""")) {
+            assertNull(track, chosen("$video<AdaptationSet $track</AdaptationSet>").audioPlaylist)
+        }
+    }
+
+    @Test
+    fun `elige el video que la tele puede mostrar`() {
+        fun pick(max: Int?, vararg reps: String) = chosen(
+            """<AdaptationSet contentType="video">${reps.joinToString("") { "<Representation $it/>" }}</AdaptationSet>""",
+            StreamChoice(maxHeight = max)
+        ).videoPlaylist.track()
+        val hd = """id="hd" height="1080" codecs="avc1.6"""" + " "
+        val sd = """id="sd" height="480" codecs="avc1.4"""" + " "
+        assertEquals("sd", pick(720, hd, sd))
+        assertEquals("el límite entra", "hd", pick(1080, hd.replace("codecs", "width=\"1920\" codecs"), sd.replace("id=\"sd\"", "id=\"a0\" ").replace("480", "1081")))
+        assertEquals("si ninguno entra, el más chico", "sd", pick(240, hd, sd))
+        assertEquals("AVC antes que otros", "sd", pick(1080, """id="h" height="1080" codecs="hvc1.1"""", sd))
+    }
+
+    @Test
+    fun `el audio elegido se respeta y la audiodescripcion no se elige sola`() {
+        val video = """<AdaptationSet contentType="video"><Representation id="v" codecs="avc1.4d401f"/></AdaptationSet>"""
+        fun audio(id: String, lang: String, inner: String = "", codec: String = "mp4a.40.2") =
+            """<AdaptationSet contentType="audio" lang="$lang">$inner<Representation id="$id" codecs="$codec"/></AdaptationSet>"""
+        fun pick(sets: String, key: String? = null) = chosen(video + sets, StreamChoice(audioKey = key)).audioPlaylist.track()
+
+        val both = audio("en", "en") + audio("es", "es")
+        assertEquals("es", pick(both))
+        assertEquals("en", pick(both, "en"))
+        assertEquals("un nombre que ya no está cae al idioma", "en", pick(both, "en|comentarios"))
+        for (described in listOf(
+            """<Accessibility schemeIdUri="urn:mpeg:dash:role:2011" value="description"/>""",
+            """<Accessibility schemeIdUri="urn:tva:metadata:cs:AudioPurposeCS:2007" value="1"/>"""
+        )) {
+            assertEquals(described, "es", pick(audio("ad", "es", described) + audio("es", "es")))
+        }
+        assertEquals("AAC antes que Dolby", "aac", pick(audio("ec3", "es", codec = "ec-3") + audio("aac", "es")))
+        assertEquals("aac", pick(audio("aac", "es") + audio("ec3", "es", codec = "ec-3")))
+    }
 }
