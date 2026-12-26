@@ -390,7 +390,7 @@ El `applicationId` es `com.personal.castly.publica` y difiere del `namespace`. N
 - **Camino sin uso.** `SplitStreams` y `prepareSplit` siguen en el motor, pero en esta edición ningún resolver los produce. Varios comentarios todavía hablan de YouTube en alta calidad.
 - **Control de Google TV y sonido por Bluetooth sin probar en equipos reales.** Se probaron con equipos simulados; el sonido en el celular puede necesitar ajuste fino de desfase y no funciona con streams por WebSocket ni espejo de pantalla.
 - **Textos en el código.** `app/src/main/res/values/strings.xml` solo tiene el nombre de la app; traducirla exige extraer el resto.
-- **Archivos grandes.** `MediaStreamServer.kt`, `CastSessionEngine.kt` y `ui/browser/BrowserScreen.kt` superan las 1.200 líneas.
+- **Archivos grandes.** `MediaStreamServer.kt` y `CastSessionEngine.kt` superan las 1.500 líneas.
 
 ## 14. Mapa del repo
 
